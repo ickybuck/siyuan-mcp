@@ -37,7 +37,7 @@ Worth recording, in rough order of value to the next person:
 
 ## 2026-12-08 — Task API refuses identifier-like numbers
 
-**Who:** Eric (agent session, OpenCode container on the NAS)
+**Who:** Eric (agent session)
 **Branch / PR:** feat/tasks-identifier-guard
 
 **Changed**
