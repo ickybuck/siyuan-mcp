@@ -15,6 +15,10 @@ const CELL_VALUE_DESCRIPTION =
   'text: "some text" | number: 42 | date: "2026-05-25" or an ISO datetime or a millisecond timestamp | ' +
   'select: "Done" | mSelect: ["A","B"] | url/email/phone: "https://..." | checkbox: true | ' +
   'relation: ["<target row id>", ...] | ' +
+  'Text-like cells (primary key, text, template, url, email, phone) also accept {"content": "..."} (other keys such as "type" are ignored) and store the content; ' +
+  'any other object or an array there is refused rather than saved as the literal text "[object Object]". ' +
+  'relation takes target row IDs only (14 digits, hyphen, 7 lowercase alphanumerics): a name, an empty string or an object is refused — look the target row ID up first. ' +
+  'Text-like and relation cells written by set_database_cells are read back afterwards and the call fails, naming the cells, if what was stored differs. ' +
   'mAsset: ["https://example.com/img.png"]. ' +
   'Dates given as YYYY-MM-DD are interpreted at midnight in the SiYuan instance\'s local timezone, which is what the UI displays and renders with no time shown — ' +
   'passing a UTC midnight timestamp instead renders as the previous day in timezones west of UTC. ' +

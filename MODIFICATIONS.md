@@ -68,6 +68,7 @@ Upstream's committed build output under `mcp-server/**/*.js`, `*.d.ts` and `*.ma
 - `src/utils/entities.ts` — HTML-entity guards and IAL unescaping
 - `mcp-server/handlers/av.ts`, `block.ts`, `view.ts`, `history.ts`, `guide.ts` — the added tools
 - `mcp-server/core/usage-guide.ts` — the usage guide, served as both an MCP prompt and a tool
+- `__tests__/cell-values.test.ts` — unit tests for cell-value normalisation and the cell-write read-back (stub client, no SiYuan needed)
 - `Dockerfile`, `.dockerignore`, `.github/workflows/docker-publish.yml` — container build and publish
 - `CLAUDE.md`, `NOTES.md`, `.claude/settings.json` — collaboration setup
 - `scripts/scan-findings.mjs` — maintenance tooling

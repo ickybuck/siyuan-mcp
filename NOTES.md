@@ -35,6 +35,54 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-08 — Cell writes refuse objects; relation cells take row IDs only
+
+**Who:** Eric (agent session)
+**Branch / PR:** fix/set-cells-object-values
+
+**Changed**
+- `normalizeValue` (`src/api/av.ts`), which every cell-writing path goes through: text-like cells
+  (primary key, text, template, url, email, phone) given an object were run through `String()` and
+  stored as `"[object Object]"`, with the call reporting success. Now `{content: "<string>"}` (with or
+  without `type` or other keys) stores the content, and any other object or an array is refused. The
+  verbose escape hatch is checked for the same shape (`{text: {content: <object>}}`).
+- Same function: number refuses objects and non-numeric strings (was `NaN`), select/mSelect refuse
+  objects whose content is not a name (was `"[object Object]"`), checkbox refuses objects (was
+  `true` for `{checked: false}`).
+- Relation cells take only row IDs matching the node-ID pattern, as a string or an array; objects,
+  names and empty strings are refused (they were stored as targets that link to nothing). The
+  verbose `{relation: {blockIDs}}` form is checked too.
+- `normalizeValue` takes an optional third argument naming the cell; every caller passes field, and
+  row/update/template where it has one, so the error says which cell.
+- `batchSetCells` normalises every update before the first chunk is written (a bad value in chunk 3
+  used to leave chunks 1–2 written), then reads text-like and relation cells back once, polling like
+  `confirmApplied`, and throws naming the cells whose stored value differs. A read that never succeeds
+  is reported as "could not confirm", not as a failed write.
+- `addBoundRowsWithValues` checks values before binding any rows.
+- Audit of writers (all via `normalizeValue`): `set_database_cell` (setAttributeViewBlockAttr),
+  `set_database_cells` (batchSetCells), `add_database_rows_with_values` (appendDetachedRowsWithValues),
+  `add_bound_database_rows_with_values` (batchSetCells after binding), template defaults applied after
+  conversion (batchSetCells), `configure_new_item_templates` field values. `create_database_row_from_template`
+  writes no values of its own. The task web API writes through batchSetCells and so gets both the
+  checks and the read-back.
+- Tests: `__tests__/cell-values.test.ts`, unit only, with an in-memory stub client; run
+  `npm run build && npm test -- __tests__/cell-values.test.ts`.
+
+**Learned**
+- Read-back compares trimmed text, and only text-like and relation cells: numbers, dates and options
+  are converted by the kernel, so an exact comparison there would raise false failures.
+
+**Did not work / decided against**
+- `validate_options` still runs before normalisation in `appendDetachedRowsWithValues`, so an object
+  given to a select field with that flag on is reported as an unknown option `"[object Object]"`
+  rather than as a bad shape. Nothing is written either way; left as is.
+
+**Left unfinished**
+- Existing cells already holding `"[object Object]"` or name-valued relations are not found or
+  repaired; only new writes are checked.
+
+---
+
 ## 2026-12-08 — Task API refuses identifier-like numbers
 
 **Who:** Eric (agent session)

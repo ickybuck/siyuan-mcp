@@ -5,6 +5,19 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
 
 ## [Unreleased]
 
+### Fixed
+- Cell writes (`set_database_cell`, `set_database_cells`, `add_database_rows_with_values`,
+  `add_bound_database_rows_with_values`, row-creation template defaults) stored the literal text
+  `"[object Object]"` when a text-like cell was given an object, and reported success. They now take
+  `content` from `{content}` / `{type, content}` and refuse any other object or array, naming the
+  field. Numbers, select options and checkboxes refuse objects too instead of storing `NaN`,
+  `"[object Object]"` or `true`.
+- Relation cells stored whatever they were given as target IDs, so an object became
+  `"[object Object]"` and a name became a link to nothing. They now accept only row IDs.
+- `set_database_cells` (and everything built on it) reads text-like and relation cells back after
+  writing and fails loudly, naming the cells, when the stored value differs. Values are now all
+  checked before the first chunk is written, so a bad value no longer leaves a half-applied batch.
+
 ## [0.2.1] - 2026-09-03
 
 ### Fixed
