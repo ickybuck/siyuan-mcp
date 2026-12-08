@@ -10,7 +10,11 @@
  * into the literal string "[object Object]" and the call still reported success.
  */
 
-import { normalizeValue, SiyuanAvApi } from '../dist/src/api/av.js';
+import { normalizeValue as normalizeValueTyped, SiyuanAvApi } from '../dist/src/api/av.js';
+
+// Called through `any` so this file also compiles against a build without the third `where`
+// argument: run on the old code, these tests then report the bug as failures, not a compile error.
+const normalizeValue = normalizeValueTyped as (keyType: any, value: any, where?: string) => any;
 
 const AV = '20990101000000-avtest1';
 const ROW = '20990101000000-row0001';
@@ -30,13 +34,15 @@ const KEYS: Array<{ id: string; type: string }> = [
  * In-memory stand-in for the kernel. `mangle` lets a test make the "kernel" store something other
  * than what was sent, to prove the read-back notices.
  */
-function stubClient(mangle?: (value: any) => any) {
+function stubClient(mangle?: (value: any) => any, options: { failReadsAfterWrite?: boolean } = {}) {
+  let written = false;
   const stored = new Map<string, any>(); // `${keyID}|${itemID}` -> value struct
   const requests: Array<{ path: string; body: any }> = [];
   const client = {
     async request(path: string, body: any) {
       requests.push({ path, body });
       if (path === '/api/av/getAttributeView') {
+        if (options.failReadsAfterWrite && written) return { code: -1, msg: 'stub: read failed', data: null };
         return {
           code: 0,
           msg: '',
@@ -54,6 +60,7 @@ function stubClient(mangle?: (value: any) => any) {
         };
       }
       if (path === '/api/av/batchSetAttributeViewBlockAttrs') {
+        written = true;
         for (const v of body.values) {
           const { keyID: _k, ...rest } = v.value;
           stored.set(`${v.keyID}|${v.itemID}`, mangle ? mangle(rest) : rest);
@@ -238,6 +245,17 @@ describe('batchSetCells: relation cells', () => {
     await expect(api.batchSetCells(AV, [{ itemID: ROW, keyID: 'k-rel', value: [T1] }])).rejects.toThrow(
       /k-rel.*relation/
     );
+  });
+});
+
+describe('batchSetCells: read-back that cannot read', () => {
+  test('says the write could not be confirmed, not that it failed', async () => {
+    const { client, stored } = stubClient(undefined, { failReadsAfterWrite: true });
+    const api = new SiyuanAvApi(client as any);
+    const p = api.batchSetCells(AV, [{ itemID: ROW, keyID: 'k-text', value: 'invented note' }]);
+    await expect(p).rejects.toThrow(/could not be read back to confirm/);
+    await expect(p).rejects.not.toThrow(/holding something other/);
+    expect(stored.get(`k-text|${ROW}`)).toEqual({ text: { content: 'invented note' } });
   });
 });
 
