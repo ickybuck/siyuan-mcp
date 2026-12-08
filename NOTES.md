@@ -35,6 +35,40 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-08 — Task API refuses identifier-like numbers
+
+**Who:** Eric (agent session)
+**Branch / PR:** feat/tasks-identifier-guard
+
+**Changed**
+- New `mcp-server/web/identifiers.ts`: finds SIN-like (9 digits, Luhn, not starting 0 or 8),
+  card-like (13–19 digits, Luhn, first digit 3–6, bare or grouped like a card) and policy/account-like
+  IDs (first ID within 40 characters after policy, account, acct, a/c, plan, contract, certificate,
+  member, client no, folio: 6+ digits, or a letter+digit token with 5+ digits). Dates, timestamps,
+  block IDs, GUIDs, hex hashes, prefixed ids, versions/IPs, ports and epoch times are blanked first.
+- `tasks.ts`: `add` and `update` call it on `task`/`text`, `nextAction`, `notes` and `waitingOn`
+  after argument checks and before anything is read from or written to SiYuan; a hit is a `400`
+  naming the field and kind with a masked shape, never the value, asking for a record reference.
+- First real unit tests: `__tests__/identifiers.test.ts` (invented values; Luhn-valid ones are built
+  at run time so none sits literally in the source). The service test uses a stub that throws if
+  SiYuan is reached. Run with `npm run build && npm test -- __tests__/identifiers.test.ts`; the full
+  `npm test` still fails on the old integration-suite compile errors.
+- README: the rule, under the task API table.
+
+**Learned**
+- The rules are a port of a commit-time scanner kept elsewhere. Parity was checked by running both on
+  3000 random lines: same kinds on every line. Keep them in step if either changes.
+- `waitingOn` is guarded too although it is usually a name: a number there is no better.
+
+**Did not work / decided against**
+- Emails and household-style name tokens are deliberately not refused here: a task list names people.
+- The page itself does not pre-check; it shows the API's 400 message like any other refusal.
+
+**Left unfinished**
+- Existing rows are not scanned or cleaned; only new writes are checked.
+
+---
+
 ## 2026-11-25 — Task-list web page at /tasks
 
 **Who:** Eric (Claude Code, agent container on the NAS)
@@ -223,7 +257,8 @@ Worth recording, in rough order of value to the next person:
 - **The CRLF failure mode again, and this time it corrupted a file rather than doing nothing.** The insertion script located the entry point with `s.indexOf('
 ---
 ')`. Git had converted this file to CRLF, so the marker never matched, `indexOf` returned `-1`, and `slice(0, -1 + 5)` silently cut the header at character 4 and inserted there. It looked like it had worked: the entry was present and in the right order, so three sessions passed before anyone read line 1.
-- Two lessons, and the second is the one that matters. Match `?
+- Two lessons, and the second is the one that matters. Match `
+?
 `, never a bare `
 `, in any script that edits a file in this repo. And when a script computes an insertion offset, assert the marker was actually found — `indexOf` returning `-1` is a valid number that produces a plausible-looking result.
 - Verified the repair by normalising both versions and comparing content order-insensitively: identical, 311 lines before and after. Worth doing rather than eyeballing a 74-line diff.

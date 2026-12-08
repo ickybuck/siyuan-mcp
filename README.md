@@ -391,6 +391,14 @@ Both writes set `Last touched` (and `add` sets `Added`), read the row back, and 
 `502` if SiYuan did not confirm. A select value that is not already an option is refused unless the field
 is named in `new_options` (e.g. `"new_options": ["scope"]` for a new repo). There is no delete.
 
+Free-text fields (`task`/`text`, `nextAction`, `notes`, `waitingOn`) are refused with `400` when they
+contain something that looks like a SIN-like number (9 digits passing Luhn), a card-like number (13–19
+digits passing Luhn) or a policy/account-like ID (a 6+ digit run, or a letter+digit ID with 5+ digits,
+just after a word such as policy, account, acct, plan, contract, certificate, member or folio). Dates,
+timestamps, SiYuan block IDs, GUIDs, hashes, versions, ports and epoch times are not counted. The error
+names the field and the kind, shows only a masked shape (`### ### ###`), and asks for a record reference
+(record id or link) instead. Emails and names are not refused: tasks legitimately name people.
+
 ## ⚠️ Notes & Gotchas
 
 Behaviours found by testing against a live kernel. Most of these fail silently or in a misleading
