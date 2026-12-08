@@ -21,6 +21,7 @@ import type { SiyuanTools } from '../../src/index.js';
 import { ITEM_ID_KEY } from '../../src/api/av.js';
 import { randomBytes } from 'node:crypto';
 import { readBackUntil } from '../../src/utils/readback.js';
+import { identifierRefusal } from './identifiers.js';
 import { TASKS_PAGE_HTML } from './tasks-page.js';
 import { APPLE_TOUCH_PNG, FAVICON_ICO, FAVICON_SVG } from './tasks-icons.js';
 
@@ -88,6 +89,21 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ROW_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
 const MAX_BODY = 64 * 1024;
 const MAX_TEXT = 4000;
+/** Free-text API fields checked for identifier-like numbers (see identifiers.ts). */
+const IDENTIFIER_CHECKED = ['text', 'task', 'nextAction', 'notes', 'waitingOn'];
+
+/**
+ * Refuse SIN-, card-, policy- or account-like numbers in free-text fields before anything is
+ * read or written. Emails and names are allowed: tasks legitimately name people.
+ */
+function refuseIdentifiers(fields: Record<string, any>): void {
+  for (const name of IDENTIFIER_CHECKED) {
+    const raw = fields[name];
+    if (raw === undefined || raw === null) continue;
+    const message = identifierRefusal(name, String(raw));
+    if (message) throw new HttpError(400, message);
+  }
+}
 
 interface Column {
   id: string;
@@ -393,6 +409,7 @@ export class TasksService {
     if (!changes || typeof changes !== 'object' || !Object.keys(changes).length) {
       throw new HttpError(400, 'Nothing to change: "changes" is empty.');
     }
+    refuseIdentifiers(changes);
 
     const { columns, rows } = await this.renderAll();
     const fm = this.fieldMap(columns);
@@ -443,6 +460,7 @@ export class TasksService {
     if (unknown.length) {
       throw new HttpError(400, `Unknown field(s) ${unknown.join(', ')}. Allowed: task, id, ${Object.keys(EDITABLE).filter((k) => k !== 'text').join(', ')}, today, new_options.`);
     }
+    refuseIdentifiers(body);
 
     const { columns, rows } = await this.renderAll();
     const fm = this.fieldMap(columns);
