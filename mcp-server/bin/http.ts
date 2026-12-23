@@ -133,13 +133,13 @@ class BodyTooLarge extends Error {}
  */
 async function parseRequestBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       // 超限后继续读但不保存，这样调用方能收到 413 而不是连接被重置
-      if (size > MAX_BODY_BYTES) body = '';
-      else body += chunk.toString();
+      if (size > MAX_BODY_BYTES) chunks.length = 0;
+      else chunks.push(chunk);
     });
     req.on('end', () => {
       if (size > MAX_BODY_BYTES) {
@@ -147,6 +147,8 @@ async function parseRequestBody(req: IncomingMessage): Promise<unknown> {
         return;
       }
       try {
+        // 全部收完再解码一次：多字节字符可能跨两个分块
+        const body = Buffer.concat(chunks).toString('utf8');
         resolve(body ? JSON.parse(body) : undefined);
       } catch (error) {
         reject(error);

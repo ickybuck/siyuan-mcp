@@ -475,6 +475,8 @@ header value, cookie, body or query string. Repeats are collapsed to one line a 
 
 ## ⚠️ Notes & Gotchas
 
+**HTTP server: an MCP request body over 32 MiB gets `413`.**
+
 Behaviours found by testing against a live kernel. Most of these fail silently or in a misleading
 way, so they are worth knowing before you rely on a result.
 

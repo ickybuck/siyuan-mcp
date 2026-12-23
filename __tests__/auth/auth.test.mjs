@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign, webcrypto } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -567,6 +567,61 @@ describe('input handling: the size of an MCP request body', () => {
         });
       }
       assert.equal((await post(initialize)).status, 200);
+      await server.stop();
+    });
+  }
+});
+
+describe('input handling: what is read and what is answered', () => {
+  test('a character split between two chunks of a request body arrives whole', async () => {
+    const server = await startServer();
+    const session = (await server.call('POST', '/mcp', { headers: mcpHeaders, body: initialize })).headers[
+      'mcp-session-id'
+    ];
+    const name = 'zz€漢zz';
+    const body = Buffer.from(
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: {} } })
+    );
+    // One byte into the three-byte euro sign, and one byte into the character after it.
+    const euro = body.indexOf(Buffer.from('€'));
+    const cuts = [0, euro + 1, euro + 4, body.length];
+    const text = await new Promise((ok, fail) => {
+      const req = request(
+        {
+          host: '127.0.0.1',
+          port: server.port,
+          method: 'POST',
+          path: '/mcp',
+          headers: { ...mcpHeaders, 'Mcp-Session-Id': session, 'Transfer-Encoding': 'chunked' },
+          agent: false,
+        },
+        (res) => {
+          let out = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => (out += c));
+          res.on('end', () => ok(out));
+        }
+      );
+      req.on('error', fail);
+      for (let i = 1; i < cuts.length; i++) req.write(body.subarray(cuts[i - 1], cuts[i]));
+      req.end();
+    });
+    assert.ok(text.includes(name), text.slice(0, 300));
+    await server.stop();
+  });
+
+  for (const mode of ['log', 'enforce']) {
+    test(`${mode}: a write from another origin gets 403 with a fixed body`, async () => {
+      const file = newTokenFile();
+      const server = await startServer({ MCP_AUTH_MODE: mode, MCP_TOKENS_FILE: file.path });
+      for (const [method, path] of taskRoutes.slice(1)) {
+        const res = await server.call(method, path, {
+          headers: { ...writeHeaders, ...bearer(file.tokens.both), Origin: 'https://other.example' },
+          body: {},
+        });
+        assert.equal(res.status, 403, path);
+        assert.deepEqual(res.json, { error: 'Cross-origin write refused.' });
+      }
       await server.stop();
     });
   }

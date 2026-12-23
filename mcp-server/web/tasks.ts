@@ -684,7 +684,8 @@ export async function handleTasksRequest(
         throw new HttpError(400, 'Bad Origin header.');
       }
       if (originHost !== undefined && !hosts.includes(originHost)) {
-        throw new HttpError(403, `Cross-origin write from ${origin} refused.`);
+        // 认证开启时回应不引用请求内容；off 模式保持原样
+        throw new HttpError(403, auth ? 'Cross-origin write refused.' : `Cross-origin write from ${origin} refused.`);
       }
       const body = await readBody(req);
       send(res, 200, path === '/tasks/api/add' ? await service.add(body) : await service.update(body));
