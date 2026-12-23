@@ -631,7 +631,13 @@ export async function handleTasksRequest(
   log: (msg: string) => void,
   auth?: AuthGate
 ): Promise<boolean> {
-  const url = new URL(req.url || '/', 'http://localhost');
+  let url: URL;
+  try {
+    url = new URL(req.url || '/', 'http://localhost');
+  } catch {
+    send(res, 400, { error: 'Bad request target.' });
+    return true;
+  }
   const path = url.pathname.replace(/\/+$/, '') || '/';
   if (path !== '/tasks' && !path.startsWith('/tasks/')) return false;
 

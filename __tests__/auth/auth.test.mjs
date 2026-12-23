@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign, webcrypto } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import vm from 'node:vm';
@@ -463,6 +464,58 @@ describe('token file', () => {
 
     file.write('');
     assert.equal(await status(b), 401);
+    await server.stop();
+  });
+});
+
+describe('one key on a browser line and an API line', () => {
+  test('is never accepted as a bearer token', async () => {
+    const file = newTokenFile();
+    const key = plant(secret() + 'abcde');
+    file.write(`x browser ${hash(key)}\ny mcp,tasks ${hash(key)}\n`);
+    const server = await startServer({ MCP_AUTH_MODE: 'enforce', MCP_TOKENS_FILE: file.path });
+    for (const route of allRoutes) {
+      assert.equal((await send(server, route, bearer(key))).status, 401, route[1]);
+    }
+    assert.equal((await login(server, key)).status, 200);
+    await server.stop();
+  });
+});
+
+describe('a request target that does not parse', () => {
+  /** Send one request line as written, which http.request would not allow. */
+  const raw = (port, target) =>
+    new Promise((ok, fail) => {
+      let text = '';
+      const socket = connect(port, '127.0.0.1', () =>
+        socket.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)
+      );
+      socket.on('data', (c) => (text += c));
+      socket.on('error', fail);
+      socket.on('close', () => ok(text));
+    });
+  const targets = ['//[', '//', 'http://['];
+
+  for (const mode of ['off', 'enforce']) {
+    test(`${mode}: answered 400 with a fixed body, and the server stays up`, async () => {
+      const file = newTokenFile();
+      const server = await startServer({ MCP_AUTH_MODE: mode, MCP_TOKENS_FILE: file.path });
+      for (const target of targets) {
+        const answer = await raw(server.port, target);
+        assert.match(answer, /^HTTP\/1\.1 400 /, target);
+        assert.ok(answer.includes('{"error":"Bad request target."}'), target);
+        assert.equal((await server.call('GET', '/tasks')).status, 200, target);
+      }
+      await server.stop();
+    });
+  }
+
+  test('without the task page: the MCP route does not parse it, and the server stays up', async () => {
+    const server = await startServer({ TASKS_AV_ID: '', TASKS_VIEW_ID: '' });
+    for (const target of targets) {
+      assert.match(await raw(server.port, target), /^HTTP\/1\.1 404 /, target);
+    }
+    assert.equal((await server.call('OPTIONS', '/mcp')).status, 204);
     await server.stop();
   });
 });

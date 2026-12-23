@@ -432,8 +432,12 @@ token. Scope is `mcp`, `tasks`, `mcp,tasks` or `browser`. The client sends
 
 The token file is re-read when it changes, so no restart is needed. To rotate, add a second line with
 the same label, move the client, check that the log no longer shows the old entry (`label#1`), then
-remove the old line. If the file cannot be parsed the last good set stays in use and an error is
-logged; an empty file accepts nothing. In a container, mount the directory rather than the file.
+remove the old line. In a container, mount the directory rather than the file.
+
+If the file is deleted, cannot be read or cannot be parsed, the last good set stays in use until the
+server restarts, and an error is logged. Deleting the file therefore revokes nothing: to revoke a
+token or key, write the file without its line (an empty file accepts nothing). In `enforce`, without
+the identity-proxy settings below, a restart with no readable, valid file refuses to start.
 
 ### Sign in on the task page
 
