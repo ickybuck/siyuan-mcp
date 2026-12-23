@@ -43,7 +43,7 @@ up front that the kernel would otherwise accept and silently discard.
 | `mcp-server/handlers/search.ts` | Ancestor-hit collapsing, document-scoped content search, result de-duplication |
 | `mcp-server/handlers/snapshot.ts` | Meaningful return values instead of `void` |
 | `mcp-server/handlers/tag.ts` | Measured tag replacement: counts, affected IDs, and an explicit failure when a tag matches nothing |
-| `mcp-server/bin/http.ts` | Session handling and transport fixes for the HTTP endpoint |
+| `mcp-server/bin/http.ts` | Session handling and transport fixes for the HTTP endpoint; optional authentication |
 | `src/index.ts` | Wiring for the added API modules; `overwriteFile` reimplemented as a verified whole-document replace |
 | `src/api/document.ts` | Parent-path and HTML-entity guards, verified create, polled rename read-back, corrected move-to-notebook-root path handling, paged document tree |
 | `src/api/block.ts` | Corrected insert anchors (`previousID`/`nextID` semantics), multi-block rejection on `update_block`, block counting helpers |

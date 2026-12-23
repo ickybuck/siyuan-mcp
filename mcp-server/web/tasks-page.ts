@@ -447,3 +447,107 @@ document.addEventListener('visibilitychange', function () { if (!document.hidden
 </body>
 </html>
 `;
+
+/**
+ * Sign-in block, added to the page only when authentication is on (MCP_AUTH_MODE log or enforce):
+ * a banner in log mode, a panel that replaces the list in enforce mode, and a "Make a hash" helper
+ * that computes SHA-256 in the browser and sends nothing. Same String.raw rules as above.
+ */
+const SIGNIN_BLOCK = String.raw`<div id="auth" hidden>
+  <div class="group authbox">
+    <form id="signin-form">
+      <div id="signin-note"></div>
+      <label for="signin-key">Task page key</label>
+      <input type="password" id="signin-key" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+      <div class="note err" id="signin-error" role="alert"></div>
+    </form>
+    <details>
+      <summary>Make a hash</summary>
+      <form id="hash-form">
+        <label for="hash-key">New key (43 characters or more)</label>
+        <input type="password" id="hash-key" autocomplete="new-password" required>
+        <button type="submit">Make hash</button>
+        <div class="note" id="hash-note">Computed in this browser. Nothing is sent.</div>
+        <input type="text" id="hash-out" readonly aria-label="SHA-256 hash of the key">
+        <button type="button" id="hash-copy">Copy hash</button>
+      </form>
+    </details>
+  </div>
+</div>
+<div class="note" id="signout" hidden><button type="button" id="signout-button">Sign out</button></div>`;
+
+const SIGNIN_STYLE = String.raw`.authbox { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.authbox form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0; }
+.authbox input { flex: 1; min-width: 180px; }
+.authbox .note, #signin-note { flex-basis: 100%; }
+#signout { text-align: right; }
+`;
+
+const SIGNIN_SCRIPT = String.raw`<script>
+'use strict';
+(function () {
+  var base = location.pathname.replace(/\/+$/, '') + '/api/';
+  var el = function (id) { return document.getElementById(id); };
+  var listParts = [document.querySelector('.bar'), el('list'), el('status')];
+
+  function show(state) {
+    var out = !state.signedIn;
+    el('auth').hidden = !out;
+    el('signout').hidden = out;
+    var blocked = out && state.mode === 'enforce';
+    listParts.forEach(function (p) { p.style.display = blocked ? 'none' : ''; });
+    el('signin-note').textContent = blocked ? 'Sign in to see your tasks.'
+      : 'You are not signed in. Sign in now: it will soon be required.';
+  }
+  function post(path, body) {
+    return fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Tasks-Client': '1' },
+      body: JSON.stringify(body)
+    });
+  }
+  function refresh() {
+    return fetch(base + 'session').then(function (r) { return r.json(); }).then(show).catch(function () {});
+  }
+
+  el('signin-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    el('signin-error').textContent = '';
+    var key = el('signin-key').value.trim();
+    post('login', { key: key }).then(function (r) {
+      if (r.ok) { el('signin-key').value = ''; location.reload(); return; }
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        el('signin-error').textContent = j.error || ('HTTP ' + r.status);
+      });
+    }).catch(function (err) { el('signin-error').textContent = err.message; });
+  });
+  el('signout-button').addEventListener('click', function () {
+    post('logout', {}).then(function () { location.reload(); });
+  });
+  el('hash-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var key = el('hash-key').value.trim();
+    el('hash-out').value = '';
+    if (key.length < 43) { el('hash-note').textContent = 'Too short: use 43 characters or more.'; return; }
+    if (!(window.crypto && window.crypto.subtle)) { el('hash-note').textContent = 'Open this page over https to make a hash.'; return; }
+    window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)).then(function (buf) {
+      el('hash-out').value = Array.from(new Uint8Array(buf), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      el('hash-note').textContent = 'Computed in this browser. Nothing was sent.';
+    });
+  });
+  el('hash-copy').addEventListener('click', function () {
+    var out = el('hash-out');
+    if (!out.value) return;
+    navigator.clipboard.writeText(out.value).then(function () { el('hash-note').textContent = 'Copied.'; },
+      function () { out.select(); el('hash-note').textContent = 'Copying is blocked here: the hash is selected.'; });
+  });
+  refresh();
+  setInterval(refresh, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+})();
+</script>`;
+
+export const TASKS_PAGE_SIGNIN_HTML = TASKS_PAGE_HTML.replace('</style>', () => SIGNIN_STYLE + '</style>')
+  .replace('</h1>', () => '</h1>\n' + SIGNIN_BLOCK)
+  .replace('</body>', () => SIGNIN_SCRIPT + '\n</body>');

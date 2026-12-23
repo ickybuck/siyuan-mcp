@@ -375,10 +375,12 @@ are required; `ID`, `Routine`, `Source`, `Topic`, `Who`, `Client`, `Priority`, `
 - The SiYuan token stays on the server; the browser only talks to `/tasks/api/*`.
 - Only that database, only those fields. Select values must already be options (no silent new options).
 - Every write is read back from SiYuan before the page reports success; a mismatch is shown as an error.
-- **This server has no authentication.** Expose only the `/tasks` path, and only to people you trust
-  (for example a Tailscale Serve path mount). Never expose `/mcp` alongside it.
+- **Authentication is off by default** (see [Authentication](#-authentication-http-server-only)).
+  While it is off, expose only the `/tasks` path, and only to people you trust (for example a
+  Tailscale Serve path mount). Never expose `/mcp` alongside it.
 
-**JSON API** (same server, for scripts and agents). Every POST needs `Content-Type: application/json`
+**JSON API** (same server, for scripts and agents). With authentication on, send
+`Authorization: Bearer <token>` on every call. Every POST needs `Content-Type: application/json`
 and `X-Tasks-Client: 1`. `today` (YYYY-MM-DD) is optional; without it the server uses the date at UTC-6.
 
 | Call | Body / query | Does |
@@ -398,6 +400,74 @@ just after a word such as policy, account, acct, plan, contract, certificate, me
 timestamps, SiYuan block IDs, GUIDs, hashes, versions, ports and epoch times are not counted. The error
 names the field and the kind, shows only a masked shape (`### ### ###`), and asks for a record reference
 (record id or link) instead. Emails and names are not refused: tasks legitimately name people.
+
+## 🔐 Authentication (HTTP server only)
+
+Covers `/mcp` and `/tasks/api/*`. The stdio server is not affected.
+
+### Modes
+
+| `MCP_AUTH_MODE` | What happens |
+| --- | --- |
+| `off` (default) | No authentication. Nothing below applies. |
+| `log` | Nothing is refused, but each request that `enforce` would refuse is logged as `would-refuse`. The task page offers sign-in. One exception: an `Authorization: Bearer` header with an empty value gets `401`. |
+| `enforce` | Requests without a valid credential get `401`, a disallowed origin `403`, a `token` or `access_token` query parameter `400`. |
+
+A sensible order: configure tokens, switch to `log`, move every client over until no `would-refuse`
+line appears, then switch to `enforce`. Setting the mode back undoes it. An unknown mode, or `enforce`
+with no credential source, stops the server at start.
+
+### Make a token
+
+One per client, so the log names the caller and one can be revoked alone:
+
+```bash
+node scripts/make-token.mjs my-client mcp ./my-client.token
+```
+
+The token is written to the new file (mode 600, no newline) and not printed. The printed line
+(`label scope sha256hex`) goes into the file named by `MCP_TOKENS_FILE`; the server stores no clear
+token. Scope is `mcp`, `tasks`, `mcp,tasks` or `browser`. The client sends
+`Authorization: Bearer <token>`, preferably from a file reference in its configuration.
+
+The token file is re-read when it changes, so no restart is needed. To rotate, add a second line with
+the same label, move the client, check that the log no longer shows the old entry (`label#1`), then
+remove the old line. If the file cannot be parsed the last good set stays in use and an error is
+logged; an empty file accepts nothing. In a container, mount the directory rather than the file.
+
+### Sign in on the task page
+
+The page uses a key of its own, kept in your password manager, and exchanges it for a session.
+
+1. Generate a password of at least 43 characters (48 letters and digits works well).
+2. Open the page over `https://`, choose **Make a hash**, paste the key and copy the hash. It is
+   computed in the browser; nothing is sent.
+3. Add `<label> browser <hash>` to the token file.
+4. Choose **Sign in** and paste the key, once on each device.
+
+A `browser` key works only for signing in, never as a bearer token. The session cookie is
+`__Host-`, `Secure`, `HttpOnly` and `SameSite=Strict`, so sign-in needs HTTPS. Sessions end after 14
+days without use or 30 days in all, on sign-out, when the key's line is removed (all its sessions at
+once), and when the server restarts. Cookie-authenticated writes also need an `Origin` naming the
+host the request was sent to; a reverse proxy must keep `Host` or set `X-Forwarded-Host`.
+
+### Browser-based MCP clients
+
+When the mode is not `off`, `/mcp` allows cross-origin calls from the origins listed in
+`MCP_ALLOWED_ORIGINS` (comma separated, none by default). In `log` mode other origins still work and
+are logged.
+
+### Behind an identity-aware proxy (optional)
+
+Set all of `MCP_ASSERTION_HEADER`, `MCP_ASSERTION_ISSUER`, `MCP_ASSERTION_AUDIENCE` and
+`MCP_ASSERTION_JWKS_URL` to accept the proxy's signed assertion (a JWT, RS256) in that header. A
+valid assertion is accepted whatever `Authorization` says. Unsigned identity headers are never
+trusted.
+
+### What is logged
+
+Time, outcome, reason, caller label, method, route, remote address and a coarse client class. No
+header value, cookie, body or query string. Repeats are collapsed to one line a minute with a count.
 
 ## ⚠️ Notes & Gotchas
 
