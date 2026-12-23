@@ -430,7 +430,7 @@ describe('log mode', () => {
   test('a body that does not parse is not quoted in the log', async () => {
     const body = `zz${secret()}`;
     const res = await server.call('POST', '/mcp', { headers: { ...mcpHeaders, ...bearer(t.both) }, body });
-    assert.equal(res.status, 500);
+    assert.equal(res.status, 400);
     await server.lines();
     assert.match(server.output(), /Request error: SyntaxError$/m);
     assert.ok(!server.output().includes(body.slice(0, 8)));
@@ -572,6 +572,30 @@ describe('input handling: the size of an MCP request body', () => {
   }
 });
 
+/** POST /mcp with the body written in the given pieces; answers as text. */
+const rawPost = (port, headers, pieces) =>
+  new Promise((ok, fail) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/mcp',
+        headers: { ...headers, 'Transfer-Encoding': 'chunked' },
+        agent: false,
+      },
+      (res) => {
+        let out = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (out += c));
+        res.on('end', () => ok({ status: res.statusCode, body: out }));
+      }
+    );
+    req.on('error', fail);
+    for (const piece of pieces) req.write(piece);
+    req.end();
+  });
+
 describe('input handling: what is read and what is answered', () => {
   test('a character split between two chunks of a request body arrives whole', async () => {
     const server = await startServer();
@@ -625,6 +649,65 @@ describe('input handling: what is read and what is answered', () => {
       await server.stop();
     });
   }
+});
+
+describe('input handling: a body that cannot be read, and a failing request', () => {
+  const parseError = { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null };
+  const bodies = {
+    'not JSON': 'zzmarker{',
+    'invalid UTF-8': Buffer.concat([
+      Buffer.from('{"jsonrpc":"2.0","method":"zzmarker'),
+      Buffer.from([0xc3, 0x28]),
+      Buffer.from('"}'),
+    ]),
+    'byte order mark': Buffer.from('﻿{"zzmarker":1}'),
+  };
+
+  for (const mode of ['off', 'enforce']) {
+    test(`${mode}: 400 with a fixed body, and the server stays up`, async () => {
+      const file = newTokenFile();
+      const server = await startServer({ MCP_AUTH_MODE: mode, MCP_TOKENS_FILE: file.path });
+      const headers = { ...mcpHeaders, ...bearer(file.tokens.both) };
+      for (const [name, body] of Object.entries(bodies)) {
+        const res = await rawPost(server.port, headers, [Buffer.from(body)]);
+        assert.equal(res.status, 400, name);
+        assert.deepEqual(JSON.parse(res.body), parseError, name);
+      }
+      assert.equal((await server.call('POST', '/mcp', { headers, body: initialize })).status, 200);
+      await server.stop();
+    });
+  }
+
+  test('any other failure: 500 with a fixed body, the detail in the log only', async () => {
+    const preload = new URL('./fail-request.mjs', import.meta.url).href;
+    const server = await startServer({}, { preload });
+    const res = await server.call('POST', '/mcp', { headers: mcpHeaders, body: initialize });
+    assert.equal(res.status, 500);
+    assert.equal(res.body, 'Internal Server Error');
+    await server.lines();
+    assert.match(server.output(), /Request error: Error: detail-for-the-log-only/);
+    await server.stop();
+  });
+});
+
+describe('input handling: collecting a body', () => {
+  test('many small chunks are copied, not kept, and the limit holds', async () => {
+    const { BodyBuffer } = await distModule('mcp-server/web/body.js');
+    const body = new BodyBuffer(200_000);
+    const chunk = Buffer.alloc(1);
+    for (let i = 0; i < 200_000; i++) {
+      chunk[0] = i % 251;
+      body.add(chunk); // the same memory every time: a kept reference would show
+    }
+    assert.equal(body.bytes().length, 200_000);
+    assert.ok(body.bytes().every((v, i) => v === i % 251));
+    assert.equal(body.tooLarge, false);
+    body.add(chunk);
+    assert.equal(body.tooLarge, true);
+    assert.equal(body.bytes().length, 0);
+    body.add(chunk);
+    assert.equal(body.bytes().length, 0);
+  });
 });
 
 describe('identity-proxy assertion', () => {

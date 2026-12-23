@@ -64,12 +64,12 @@ async function freePort() {
 const running = new Set();
 export const stopAll = () => Promise.all([...running].map((stop) => stop()));
 
-export async function startServer(env = {}, { dist = DIST, expectExit = false } = {}) {
+export async function startServer(env = {}, { dist = DIST, expectExit = false, preload } = {}) {
   const stub = await stubSiyuan();
   const port = await freePort();
   const child = spawn(
     process.execPath,
-    ['--import', CLOCK, join(dist, 'mcp-server/bin/http.js')],
+    ['--import', CLOCK, ...(preload ? ['--import', preload] : []), join(dist, 'mcp-server/bin/http.js')],
     {
       cwd: tmpdir(),
       env: {

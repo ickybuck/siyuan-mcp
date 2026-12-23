@@ -18,6 +18,7 @@ import type { ServerConfig } from '../core/types.js';
 import { SiyuanTools } from '../../src/index.js';
 import { TasksService, handleTasksRequest } from '../web/tasks.js';
 import { createAuth, type AuthGate } from '../web/auth.js';
+import { BodyBuffer } from '../web/body.js';
 
 /**
  * 解析命令行参数
@@ -128,30 +129,35 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024;
 
 class BodyTooLarge extends Error {}
 
+/** 请求体不是有效的 UTF-8 JSON */
+class BadBody extends Error {
+  constructor(readonly reason: Error) {
+    super('Parse error');
+  }
+}
+
+// ignoreBOM：保留 BOM，与之前一样交给 JSON.parse 处理
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 /**
  * 解析请求体
  */
 async function parseRequestBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      // 超限后继续读但不保存，这样调用方能收到 413 而不是连接被重置
-      if (size > MAX_BODY_BYTES) chunks.length = 0;
-      else chunks.push(chunk);
-    });
+    // 超限后继续读但不保存，这样调用方能收到 413 而不是连接被重置
+    const received = new BodyBuffer(MAX_BODY_BYTES);
+    req.on('data', (chunk: Buffer) => received.add(chunk));
     req.on('end', () => {
-      if (size > MAX_BODY_BYTES) {
+      if (received.tooLarge) {
         reject(new BodyTooLarge());
         return;
       }
       try {
         // 全部收完再解码一次：多字节字符可能跨两个分块
-        const body = Buffer.concat(chunks).toString('utf8');
+        const body = utf8.decode(received.bytes());
         resolve(body ? JSON.parse(body) : undefined);
       } catch (error) {
-        reject(error);
+        reject(new BadBody(error as Error));
       }
     });
     req.on('error', reject);
@@ -348,10 +354,19 @@ async function main() {
         return;
       }
       // 解析错误会引用请求体内容，认证开启时只记录错误类型
-      logger.error(`Request error: ${auth ? (error as Error)?.name : error}`);
+      const cause = error instanceof BadBody ? error.reason : error;
+      logger.error(`Request error: ${auth ? (cause as Error)?.name : cause}`);
+      // 回应内容固定：细节只进日志
       if (!res.headersSent) {
-        res.writeHead(500);
-        res.end(`Internal Server Error: ${error}`);
+        if (error instanceof BadBody) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null })
+          );
+        } else {
+          res.writeHead(500);
+          res.end('Internal Server Error');
+        }
       }
     }
   });
