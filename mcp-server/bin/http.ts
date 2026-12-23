@@ -17,6 +17,7 @@ import { SiyuanMCPServer } from '../core/server.js';
 import type { ServerConfig } from '../core/types.js';
 import { SiyuanTools } from '../../src/index.js';
 import { TasksService, handleTasksRequest } from '../web/tasks.js';
+import { createAuth, type AuthGate } from '../web/auth.js';
 
 /**
  * 解析命令行参数
@@ -92,6 +93,11 @@ Environment variables:
   MCP_SERVER_NAME       Server name reported to clients
   TASKS_AV_ID           Optional. Serve a task-list web page for this database at /tasks
   TASKS_VIEW_ID         Required with TASKS_AV_ID: an unfiltered view of that database
+  MCP_AUTH_MODE         off (default) | log | enforce. Authentication for /mcp and the task API
+  MCP_TOKENS_FILE       Lines of "label scope sha256hex"; scope mcp, tasks, mcp,tasks or browser
+  MCP_ALLOWED_ORIGINS   Browser origins allowed to call /mcp when authentication is not off
+  MCP_ASSERTION_HEADER, MCP_ASSERTION_ISSUER, MCP_ASSERTION_AUDIENCE, MCP_ASSERTION_JWKS_URL
+                        Optional. Accept a signed assertion from an identity-aware proxy
 
 Command-line flags take precedence over environment variables.
 
@@ -112,22 +118,37 @@ Endpoints:
   GET  /mcp    - Establish SSE connection
   POST /mcp    - Send JSON-RPC message
   DELETE /mcp  - Close session
-  GET  /tasks  - Task-list page (only when TASKS_AV_ID is set; this server has
-                 no auth, so expose only /tasks, and only to trusted users)
+  GET  /tasks  - Task-list page (only when TASKS_AV_ID is set; authentication is
+                 off unless MCP_AUTH_MODE says otherwise: see the README)
   `);
 }
+
+/** MCP 请求体上限：远大于正常的批量写入 */
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+class BodyTooLarge extends Error {}
 
 /**
  * 解析请求体
  */
 async function parseRequestBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk.toString();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      // 超限后继续读但不保存，这样调用方能收到 413 而不是连接被重置
+      if (size > MAX_BODY_BYTES) chunks.length = 0;
+      else chunks.push(chunk);
     });
     req.on('end', () => {
+      if (size > MAX_BODY_BYTES) {
+        reject(new BodyTooLarge());
+        return;
+      }
       try {
+        // 全部收完再解码一次：多字节字符可能跨两个分块
+        const body = Buffer.concat(chunks).toString('utf8');
         resolve(body ? JSON.parse(body) : undefined);
       } catch (error) {
         reject(error);
@@ -173,26 +194,41 @@ async function main() {
   // 客户端：第二次 initialize 会返回 "Server already initialized"，必须重启进程
   // 才能换一个客户端连接。对于多客户端共享的 MCP 端点来说这是不可用的。
   const sessions = new Map<string, StreamableHTTPServerTransport>();
+  // 认证开启时：每个会话归属于打开它的调用方
+  const owners = new Map<string, string>();
 
   // 仅用于启动期日志和工具计数
   const bootstrapLogger = new SiyuanMCPServer(serverConfig).getLogger();
 
-  async function createSession(): Promise<StreamableHTTPServerTransport> {
+  // MCP_AUTH_MODE=off（默认）时为 undefined，请求处理与没有认证代码时完全一致
+  let auth: AuthGate | undefined;
+  try {
+    auth = createAuth(process.env, (m) => bootstrapLogger.info(m));
+  } catch (error) {
+    console.error(`Error: ${error instanceof Error ? error.message : error}`);
+    process.exit(1);
+  }
+
+  async function createSession(owner?: string): Promise<StreamableHTTPServerTransport> {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: async (id: string) => {
         sessions.set(id, transport);
-        bootstrapLogger.info(`Session initialized: ${id} (active: ${sessions.size})`);
+        if (owner !== undefined) owners.set(id, owner);
+        // 会话 ID 会作为请求头出现，认证开启时不写进日志
+        bootstrapLogger.info(`Session initialized: ${auth ? '' : `${id} `}(active: ${sessions.size})`);
       },
       onsessionclosed: async (id: string) => {
         sessions.delete(id);
-        bootstrapLogger.info(`Session closed: ${id} (active: ${sessions.size})`);
+        owners.delete(id);
+        bootstrapLogger.info(`Session closed: ${auth ? '' : `${id} `}(active: ${sessions.size})`);
       },
     });
 
     transport.onclose = () => {
       if (transport.sessionId) {
         sessions.delete(transport.sessionId);
+        owners.delete(transport.sessionId);
       }
     };
 
@@ -218,30 +254,49 @@ async function main() {
   // 创建 HTTP 服务器
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     // /tasks 先于 CORS 处理：任务页不发送 CORS 头，跨源写入的预检因此必然失败
-    if (tasks && (await handleTasksRequest(tasks, req, res, (m) => logger.error(m)))) {
+    if (tasks && (await handleTasksRequest(tasks, req, res, (m) => logger.error(m), auth))) {
       return;
     }
 
     // 设置 CORS 头
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Mcp-Session-Id');
+    if (auth) {
+      auth.cors(req, res);
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Mcp-Session-Id');
+    }
 
     // 处理 OPTIONS 预检请求
     if (req.method === 'OPTIONS') {
+      if (auth && !auth.preflight(req, res)) return;
       res.writeHead(204);
       res.end();
       return;
     }
 
-    // 只处理 /mcp 路径
-    if (req.url !== '/mcp') {
-      res.writeHead(404);
-      res.end('Not Found');
-      return;
-    }
-
     try {
+      // 认证在读请求体和查会话之前
+      let identity: string | undefined;
+      if (auth && (req.url ?? '').split('?')[0] === '/mcp') {
+        const named = req.headers['mcp-session-id'] as string | undefined;
+        const decision = await auth.check(
+          req,
+          res,
+          { name: '/mcp', scope: 'mcp' },
+          named ? owners.get(named) : undefined
+        );
+        if (!decision.allowed) return;
+        identity = decision.identity;
+      }
+
+      // 只处理 /mcp 路径
+      if (req.url !== '/mcp') {
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
+
       // 解析请求体（对于 POST 请求）
       const parsedBody = req.method === 'POST' ? await parseRequestBody(req) : undefined;
 
@@ -263,7 +318,7 @@ async function main() {
         }
       } else if (isInitializeRequest(parsedBody)) {
         // 新客户端：为其建立独立会话
-        transport = await createSession();
+        transport = await createSession(identity);
       } else {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(
@@ -281,7 +336,19 @@ async function main() {
 
       await transport.handleRequest(req, res, parsedBody);
     } catch (error) {
-      logger.error(`Request error: ${error}`);
+      if (error instanceof BodyTooLarge) {
+        res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32000, message: 'Request body too large.' },
+            id: null,
+          })
+        );
+        return;
+      }
+      // 解析错误会引用请求体内容，认证开启时只记录错误类型
+      logger.error(`Request error: ${auth ? (error as Error)?.name : error}`);
       if (!res.headersSent) {
         res.writeHead(500);
         res.end(`Internal Server Error: ${error}`);

@@ -5,6 +5,12 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
 
 ## [Unreleased]
 
+### Added
+- Optional authentication for the HTTP server (`/mcp` and the task API), off by default:
+  `MCP_AUTH_MODE` = `off` | `log` | `enforce`, per-client bearer tokens stored as hashes, sign-in for
+  the task page, and an optional identity-proxy assertion. `scripts/make-token.mjs` makes a token.
+  `npm run test:auth` tests it against a stub, with no SiYuan instance.
+
 ### Fixed
 - Cell writes (`set_database_cell`, `set_database_cells`, `add_database_rows_with_values`,
   `add_bound_database_rows_with_values`, row-creation template defaults) stored the literal text

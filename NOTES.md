@@ -35,6 +35,24 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-23 — Optional authentication for the HTTP server
+
+**Who:** agent session
+**Branch / PR:** `feat/api-tokens`, no PR yet
+
+**Changed**
+- `mcp-server/web/auth.ts` (new), used by `http.ts` and `tasks.ts`; sign-in block in
+  `tasks-page.ts`; `scripts/make-token.mjs`; `__tests__/auth/` (`npm run test:auth`).
+- Off by default. See the README.
+
+**Learned**
+- The tests start the built server on a free port against a stub, and move its clock with a preload.
+
+**Left unfinished**
+- Review and merge. A merge to `main` publishes a container image.
+
+---
+
 ## 2026-12-08 — Cell writes refuse objects; relation cells take row IDs only
 
 **Who:** Eric (agent session)
