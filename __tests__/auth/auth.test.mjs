@@ -520,6 +520,58 @@ describe('a request target that does not parse', () => {
   });
 });
 
+describe('input handling: an Origin that does not parse', () => {
+  for (const mode of ['off', 'log', 'enforce']) {
+    test(`${mode}: add and update answer 400 with a fixed body`, async () => {
+      const file = newTokenFile();
+      const server = await startServer({ MCP_AUTH_MODE: mode, MCP_TOKENS_FILE: file.path });
+      for (const [method, path] of taskRoutes.slice(1)) {
+        for (const origin of ['null', 'http://[', 'not an origin']) {
+          const res = await server.call(method, path, {
+            headers: { ...writeHeaders, ...bearer(file.tokens.both), Origin: origin },
+            body: {},
+          });
+          assert.equal(res.status, 400, `${path} ${origin}`);
+          assert.deepEqual(res.json, { error: 'Bad Origin header.' });
+        }
+      }
+      assert.equal(server.stub.calls.length, 0);
+      await server.stop();
+    });
+  }
+});
+
+describe('input handling: the size of an MCP request body', () => {
+  const CAP = 32 * 1024 * 1024;
+  /** A valid initialize request of exactly the given size. */
+  const sized = (size) => {
+    const text = JSON.stringify({ ...initialize, params: { ...initialize.params, pad: '' } });
+    return text.replace('"pad":""', () => `"pad":"${'x'.repeat(size - text.length)}"`);
+  };
+
+  for (const mode of ['off', 'enforce']) {
+    test(`${mode}: at the limit it is handled, over it 413 and the server stays up`, async () => {
+      const file = newTokenFile();
+      const server = await startServer({ MCP_AUTH_MODE: mode, MCP_TOKENS_FILE: file.path });
+      const headers = { ...mcpHeaders, ...bearer(file.tokens.both) };
+      const post = (body, extra = {}) => server.call('POST', '/mcp', { headers: { ...headers, ...extra }, body });
+      assert.equal((await post(sized(CAP))).status, 200);
+      for (const extra of [{}, { 'Transfer-Encoding': 'chunked' }]) {
+        const res = await post(sized(CAP + 1), extra);
+        assert.equal(res.status, 413);
+        assert.equal(res.headers.connection, 'close');
+        assert.deepEqual(res.json, {
+          jsonrpc: '2.0',
+          error: { code: -32000, message: 'Request body too large.' },
+          id: null,
+        });
+      }
+      assert.equal((await post(initialize)).status, 200);
+      await server.stop();
+    });
+  }
+});
+
 describe('identity-proxy assertion', () => {
   const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const otherKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });

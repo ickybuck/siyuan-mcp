@@ -435,7 +435,7 @@ the same label, move the client, check that the log no longer shows the old entr
 remove the old line. In a container, mount the directory rather than the file.
 
 If the file is deleted, cannot be read or cannot be parsed, the last good set stays in use until the
-server restarts, and an error is logged. Deleting the file therefore revokes nothing: to revoke a
+file reads and parses again, or the server restarts, and an error is logged. Deleting the file therefore revokes nothing: to revoke a
 token or key, write the file without its line (an empty file accepts nothing). In `enforce`, without
 the identity-proxy settings below, a restart with no readable, valid file refuses to start.
 

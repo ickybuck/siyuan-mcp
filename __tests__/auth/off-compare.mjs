@@ -41,6 +41,8 @@ const requests = [
   ['POST', '/mcp', mcpHeaders, initialize],
   ['POST', '/mcp', mcpHeaders, 'not json'],
   ['POST', '/mcp', { ...mcpHeaders, Authorization: 'Bearer x' }, { jsonrpc: '2.0', id: 1, method: 'tools/list' }],
+  // A large body, just under the size limit.
+  ['POST', '/mcp', mcpHeaders, { ...initialize, params: { ...initialize.params, pad: 'x'.repeat(32 * 1024 * 1024 - 1024) } }],
 ];
 
 async function answers(dist) {

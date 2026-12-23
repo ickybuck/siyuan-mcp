@@ -677,7 +677,13 @@ export async function handleTasksRequest(
       const origin = req.headers.origin;
       // 反向代理可能改写 Host，所以也接受 X-Forwarded-Host
       const hosts = [req.headers.host, req.headers['x-forwarded-host']].flat().filter(Boolean);
-      if (origin && !hosts.includes(new URL(origin).host)) {
+      let originHost: string | undefined;
+      try {
+        originHost = origin ? new URL(origin).host : undefined;
+      } catch {
+        throw new HttpError(400, 'Bad Origin header.');
+      }
+      if (originHost !== undefined && !hosts.includes(originHost)) {
         throw new HttpError(403, `Cross-origin write from ${origin} refused.`);
       }
       const body = await readBody(req);

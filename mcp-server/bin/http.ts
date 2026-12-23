@@ -123,16 +123,29 @@ Endpoints:
   `);
 }
 
+/** MCP 请求体上限：远大于正常的批量写入 */
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+class BodyTooLarge extends Error {}
+
 /**
  * 解析请求体
  */
 async function parseRequestBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let body = '';
+    let size = 0;
     req.on('data', (chunk) => {
-      body += chunk.toString();
+      size += chunk.length;
+      // 超限后继续读但不保存，这样调用方能收到 413 而不是连接被重置
+      if (size > MAX_BODY_BYTES) body = '';
+      else body += chunk.toString();
     });
     req.on('end', () => {
+      if (size > MAX_BODY_BYTES) {
+        reject(new BodyTooLarge());
+        return;
+      }
       try {
         resolve(body ? JSON.parse(body) : undefined);
       } catch (error) {
@@ -321,6 +334,17 @@ async function main() {
 
       await transport.handleRequest(req, res, parsedBody);
     } catch (error) {
+      if (error instanceof BodyTooLarge) {
+        res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32000, message: 'Request body too large.' },
+            id: null,
+          })
+        );
+        return;
+      }
       // 解析错误会引用请求体内容，认证开启时只记录错误类型
       logger.error(`Request error: ${auth ? (error as Error)?.name : error}`);
       if (!res.headersSent) {
