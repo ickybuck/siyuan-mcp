@@ -15,6 +15,7 @@ import { SiyuanTagApi } from './api/tag.js';
 import { SiyuanAvApi } from './api/av.js';
 import { SiyuanIconApi } from './api/icon.js';
 import { SiyuanHistoryApi } from './api/history.js';
+import { SiyuanSectionApi } from './api/section.js';
 import { DailyNoteUtils } from './utils/daily-note.js';
 import { SiyuanHelpers } from './utils/helpers.js';
 
@@ -54,6 +55,9 @@ export class SiyuanTools {
   /** 文档历史（按文档回滚，区别于整个工作区的快照） */
   public readonly history: SiyuanHistoryApi;
 
+  /** 只读一个章节 / 省略数据库与嵌入内容 */
+  public readonly section: SiyuanSectionApi;
+
   /** 今日笔记工具 */
   public readonly dailyNote: DailyNoteUtils;
 
@@ -73,6 +77,7 @@ export class SiyuanTools {
     this.av = new SiyuanAvApi(this.client);
     this.icon = new SiyuanIconApi(this.client);
     this.history = new SiyuanHistoryApi(this.client);
+    this.section = new SiyuanSectionApi(this.client);
     this.dailyNote = new DailyNoteUtils(
       this.client,
       this.document,

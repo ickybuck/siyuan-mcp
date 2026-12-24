@@ -35,6 +35,32 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-24 — get_document_content: one section, databases and embeds left out
+
+**Who:** agent session
+**Branch / PR:** `build/job231-read-one-section`
+
+**Changed**
+- New arguments `heading` and `include_embedded` (`src/api/section.ts`). **Default behaviour changed:**
+  a note holding a database or an embed block now comes back with one line for each instead of the
+  expanded content. A note with neither answers byte for byte as before.
+- Tool descriptions of `get_document_content` and `update_document` warn against writing the read
+  text back.
+- Test without a SiYuan: `npm run build`, then `node __tests__/read-section.test.mjs`.
+
+**Learned**
+- `exportMdContent` expands databases and embeds in place, and nothing in the result marks them, so
+  they cannot be cut out afterwards; it has no option to skip a database. `getChildBlocks` returns
+  each block's own markdown unexpanded, with a block type, which also keeps a `#` line inside a
+  code block from counting as a heading.
+- Exporting a heading block returns the whole section, front matter of the document included.
+
+**Left unfinished**
+- The embed block's markdown (`{{…}}`) is taken from the kernel source; it was not seen on a live
+  instance. Database, heading and quote shapes were.
+
+---
+
 ## 2026-12-23 — Optional authentication for the HTTP server
 
 **Who:** agent session
