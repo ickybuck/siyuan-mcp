@@ -54,7 +54,7 @@ const EMBEDDED_MARK = /NodeAttributeView|\{\{/;
 const PREFIX = String.raw`[\s>*+-]*(?:\d+\.\s+)?(?:\[[ xX]\]\s*)?`;
 const HEADING_LINE = new RegExp(`^${PREFIX}#{1,6}\\s`, 'm');
 const AV_LINE = new RegExp(`^(${PREFIX})<div data-type="NodeAttributeView"[^>]*></div>\\s*$`);
-const EMBED_LINE = new RegExp(`^(${PREFIX})\\{\\{(?!\\{)`);
+const PREFIX_ONLY = new RegExp(`^${PREFIX}$`);
 const FENCE = new RegExp(`^${PREFIX}(\`{3,}(?=[^\`]*$)|~{3,})`);
 const PLACEHOLDER = new RegExp(
   `^${PREFIX}(?:#{1,6}\\s+)?\\[(?:database|embed) left out: block \\d{14}-[0-9a-z]{7}[,;]`
@@ -171,9 +171,13 @@ export class SiyuanSectionApi {
       } else {
         const inner = omittedWithin(block);
         if (inner.length) {
-          const lines: Array<{ type: string; line: string }> = [];
+          const lines: Omitted[] = [];
           for (const node of inner) {
-            lines.push({ type: node.type, line: await this.placeholder(node) });
+            lines.push({
+              type: node.type,
+              markdown: (node.markdown ?? '').trim(),
+              line: await this.placeholder(node),
+            });
           }
           markdown = replaceInOrder(markdown, lines);
         }
@@ -288,31 +292,51 @@ function fencedLines(lines: string[]): boolean[] {
   });
 }
 
+interface Omitted {
+  type: string;
+  /** 子块自己的 Markdown */
+  markdown: string;
+  /** 占位行 */
+  line: string;
+}
+
 /**
- * 在容器块的 Markdown 里，把第 n 个数据库行、第 n 个嵌入行换成第 n 个同类子块的占位行。
- * 按出现顺序对应，前缀保留，围栏代码里的同样文字不算。
+ * 在容器块的 Markdown 里把数据库和嵌入子块换成占位行，按出现顺序对应，前缀保留，围栏
+ * 代码里的同样文字不算。数据库认整行的 div；嵌入块只换与子块自己的 Markdown 逐行一致的
+ * 那几行，别的 {{ 开头的行不动。找不到的不删任何内容，占位行接在后面。
  */
-function replaceInOrder(markdown: string, omitted: Array<{ type: string; line: string }>): string {
+function replaceInOrder(markdown: string, omitted: Omitted[]): string {
   const lines = markdown.split('\n');
   const fenced = fencedLines(lines);
   const databases = omitted.filter((o) => o.type === 'av');
-  const embeds = omitted.filter((o) => o.type === 'query_embed');
-  const out: string[] = [];
+  const unfound: Omitted[] = [];
+  let from = 0;
 
-  for (let at = 0; at < lines.length; at++) {
-    const database = fenced[at] ? null : AV_LINE.exec(lines[at]);
-    const embed = fenced[at] ? null : EMBED_LINE.exec(lines[at]);
-    if (database && databases.length) {
-      out.push(database[1] + databases.shift()!.line);
-    } else if (embed && embeds.length) {
-      while (at + 1 < lines.length && !lines[at].trimEnd().endsWith('}}')) at++;
-      out.push(embed[1] + embeds.shift()!.line);
-    } else {
-      out.push(lines[at]);
+  for (const embed of omitted.filter((o) => o.type === 'query_embed')) {
+    const wanted = embed.markdown.split('\n').map((line) => line.trimEnd());
+    const prefixAt = (at: number, i: number) => {
+      const line = lines[at + i]?.trimEnd();
+      if (fenced[at + i] || line === undefined || !line.endsWith(wanted[i])) return undefined;
+      const prefix = line.slice(0, line.length - wanted[i].length);
+      return (i ? /^[\s>]*$/ : PREFIX_ONLY).test(prefix) ? prefix : undefined;
+    };
+    let at = from;
+    while (at < lines.length && !wanted.every((_, i) => prefixAt(at, i) !== undefined)) at++;
+    if (at >= lines.length) {
+      unfound.push(embed);
+      continue;
     }
+    lines.splice(at, wanted.length, prefixAt(at, 0) + embed.line);
+    fenced.splice(at, wanted.length, false);
+    from = at + 1;
   }
+
+  const out = lines.map((line, at) => {
+    const database = fenced[at] ? null : AV_LINE.exec(line);
+    return database && databases.length ? database[1] + databases.shift()!.line : line;
+  });
   // 没对上的也要在回答里出现，不能悄悄少掉
-  for (const rest of [...databases, ...embeds]) out.push('', rest.line);
+  for (const rest of [...databases, ...unfound]) out.push('', rest.line);
   return out.join('\n');
 }
 

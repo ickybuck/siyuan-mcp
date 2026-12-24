@@ -107,6 +107,20 @@ const lookalike = `{{select * from blocks where id='${TARGET}'}}`;
 const trickEmbed = embed(`select * from blocks where id='${TARGET}'`, 'EMBEDDED PAGE BODY');
 const trick = quote([p(`Type ${lookalike}`), code(lookalike), trickEmbed]);
 
+// Containers where the embed's own markdown is the only thing that may be replaced.
+const statement = `select * from blocks where id='${TARGET}'`;
+const closedEmbed = embed(statement, 'EMBEDDED PAGE BODY');
+const closed = quote([p('{{name}} is a field'), p('Kept after.'), closedEmbed]);
+const openEmbed = embed(statement, 'EMBEDDED PAGE BODY');
+const unclosed = quote([p('{{ opens a template'), p('Kept between.'), openEmbed]);
+const firstEqual = embed(statement, 'EMBEDDED PAGE BODY');
+const secondEqual = embed(statement, 'EMBEDDED PAGE BODY');
+const equals = quote([firstEqual, p('Between the two.'), secondEqual]);
+const unfoundEmbed = embed(statement, 'EMBEDDED PAGE BODY');
+const unfound = quote([p('{{name}} stays'), unfoundEmbed]);
+// The container writes its embed differently from the embed block itself.
+unfound.markdown = `> {{name}} stays\n> \n> {{ ${statement} }}`;
+
 const BIG = '20990101000000-bigpage';
 const PLAIN = '20990101000000-plainpg';
 const REFS = '20990101000000-refspag';
@@ -122,6 +136,7 @@ const pages = new Map([
   [PLAIN, plainBlocks],
   [REFS, refBlocks],
   [TRICK, [trick]],
+  ...[closed, unclosed, equals, unfound].map((block, i) => [`20990101000000-splice${i}`, [block]]),
   [WRITE, [p('Old text.')]],
 ]);
 // The big page's title has the same text as its first heading.
@@ -294,6 +309,27 @@ test('the left-out line replaces the embed itself, not an earlier line that ends
   assert.ok(text.includes(`> Type ${lookalike}\n`), text);
   assert.ok(text.includes(`> \`\`\`\n> ${lookalike}\n> \`\`\``), text);
   assert.match(text, /\n> \[embed left out: [^\n]*$/);
+});
+
+const spliced = async (i) =>
+  body(await read({ document_id: `20990101000000-splice${i}` })).replace(/^# Invented\n\n/, '');
+const mark = (block) =>
+  `[embed left out: block ${block.id}, shows ${TARGET}; read it with get_document_content ${TARGET}]`;
+
+test('an earlier closed {{ line in a container is kept and the embed is replaced', async () => {
+  assert.equal(await spliced(0), `> {{name}} is a field\n> \n> Kept after.\n> \n> ${mark(closedEmbed)}`);
+});
+
+test('an earlier unclosed {{ line takes nothing with it', async () => {
+  assert.equal(await spliced(1), `> {{ opens a template\n> \n> Kept between.\n> \n> ${mark(openEmbed)}`);
+});
+
+test('two equal embeds each get their own line, in order', async () => {
+  assert.equal(await spliced(2), `> ${mark(firstEqual)}\n> \n> Between the two.\n> \n> ${mark(secondEqual)}`);
+});
+
+test('an embed that is not found leaves the container whole and is still named after it', async () => {
+  assert.equal(await spliced(3), `${unfound.markdown}\n\n${mark(unfoundEmbed)}`);
 });
 
 test('a block ID as input: the block, a heading\'s section, or the left-out line', async () => {
