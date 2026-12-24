@@ -9,10 +9,13 @@ import type { DocTreeNodeResponse } from '../../src/types/index.js';
 /**
  * 获取文档内容
  */
-export class GetDocumentContentHandler extends BaseToolHandler<{ document_id: string; offset?: number; limit?: number }, string> {
+export class GetDocumentContentHandler extends BaseToolHandler<
+  { document_id: string; offset?: number; limit?: number; heading?: string; include_embedded?: boolean },
+  string
+> {
   readonly name = 'get_document_content';
   readonly annotations = { readOnlyHint: true } as const;
-  readonly description = 'Read the markdown content of a note in SiYuan. Returns the full note content in markdown format, with optional pagination support';
+  readonly description = 'Read the markdown content of a note in SiYuan, whole or one section (heading), with optional pagination. By default you get only what the note itself holds: database rows and the content of embedded blocks and pages are NOT included (one "[... left out]" line stands for each, with its id and the call that reads it), and the content of referenced blocks is not appended (each reference stays as ((id "text"))). The answer says so at the top. Pass include_embedded: true for everything, with referenced content as footnotes. Do not write what you read here back with update_document: a section would replace the whole note, left-out databases and embeds would be lost, and with include_embedded they become plain copies. To edit, use get_child_blocks and then update_block, insert_block_after or delete_block on single blocks. An ID of a single block reads that block (a heading: its section); for a database ID use render_database.';
   readonly inputSchema: JSONSchema = {
     type: 'object',
     properties: {
@@ -29,19 +32,37 @@ export class GetDocumentContentHandler extends BaseToolHandler<{ document_id: st
         type: 'number',
         description: 'Number of lines to return. If not specified, returns all lines from offset to end',
       },
+      heading: {
+        type: 'string',
+        description: 'Return only this section: the heading and everything under it, down to the next heading of the same or a higher level. Give the heading text, a path such as "Rules › Mail" when the text occurs more than once, or the heading block ID. No match, or more than one, is an error that lists the headings. A heading inside a column layout, quote or list ends its section where that column or container ends. offset and limit then count lines of the section.',
+      },
+      include_embedded: {
+        type: 'boolean',
+        description: 'Include database rows, the content of embedded blocks and pages, and the content of referenced blocks (footnotes). Default false; with them a page can be many times larger.',
+        default: false,
+      },
     },
     required: ['document_id'],
   };
 
   async execute(args: any, context: ExecutionContext): Promise<string> {
+    if (typeof args.heading === 'string' && !args.heading.trim()) {
+      throw new Error('get_document_content: heading is empty. Leave it out to read the whole note.');
+    }
+
     // 获取完整内容用于计算总行数
-    const fullContent = await context.siyuan.getFileContent(args.document_id);
+    const { content: fullContent, notes } = await context.siyuan.section.read(args.document_id, {
+      heading: args.heading ?? undefined,
+      includeEmbedded: args.include_embedded === true || args.include_embedded === 'true',
+    });
     const lines = fullContent.split('\n');
     const totalLines = lines.length;
+    // 不是整页时的说明放在开头，免得调用方把缩减版当成全文
+    const warning = notes.map((note) => `${note}\n`).join('');
 
     // 如果没有指定 offset 和 limit，返回完整内容（带元信息）
     if (args.offset === undefined && args.limit === undefined) {
-      const metaInfo = `--- Document Info ---\nTotal Lines: ${totalLines}\n--- End Info ---\n\n`;
+      const metaInfo = `--- Document Info ---\nTotal Lines: ${totalLines}\n${warning}--- End Info ---\n\n`;
       return metaInfo + fullContent;
     }
 
@@ -51,7 +72,7 @@ export class GetDocumentContentHandler extends BaseToolHandler<{ document_id: st
 
     // 如果起始行超出范围，返回元信息说明
     if (startLine >= totalLines) {
-      return `--- Document Info ---\nTotal Lines: ${totalLines}\nRequested Range: ${startLine}-${startLine + (args.limit || 0)}\nStatus: Out of range\n--- End Info ---\n`;
+      return `--- Document Info ---\nTotal Lines: ${totalLines}\nRequested Range: ${startLine}-${startLine + (args.limit || 0)}\nStatus: Out of range\n${warning}--- End Info ---\n`;
     }
 
     // 计算结束行
@@ -59,7 +80,7 @@ export class GetDocumentContentHandler extends BaseToolHandler<{ document_id: st
     const actualEndLine = Math.min(endLine, totalLines);
 
     // 构建元信息
-    const metaInfo = `--- Document Info ---\nTotal Lines: ${totalLines}\nCurrent Range: ${startLine}-${actualEndLine - 1} (showing ${actualEndLine - startLine} lines)\n--- End Info ---\n\n`;
+    const metaInfo = `--- Document Info ---\nTotal Lines: ${totalLines}\nCurrent Range: ${startLine}-${actualEndLine - 1} (showing ${actualEndLine - startLine} lines)\n${warning}--- End Info ---\n\n`;
 
     // 截取指定范围的行
     const selectedContent = lines.slice(startLine, actualEndLine).join('\n');
@@ -150,7 +171,7 @@ export class UpdateDocumentHandler extends BaseToolHandler<
 > {
   readonly name = 'update_document';
   readonly annotations = { readOnlyHint: false, destructiveHint: true } as const;
-  readonly description = 'Replace the entire content of a note in SiYuan with new markdown content. Multi-block markdown is what this tool is for — headings, paragraphs, lists and tables all land. It writes the new content first and only then removes the old blocks, so a failure leaves the original in place rather than an empty document, and it reads back at each step. Use update_block instead to change one block inside a large note without resending the rest.';
+  readonly description = 'Replace the entire content of a note in SiYuan with new markdown content. Multi-block markdown is what this tool is for — headings, paragraphs, lists and tables all land. It writes the new content first and only then removes the old blocks, so a failure leaves the original in place rather than an empty document, and it reads back at each step. Use update_block instead to change one block inside a large note without resending the rest. The content replaces the whole note, so a section read with get_document_content(heading) written here would be all that is left. Never pass it text read from a note that holds databases or embedded blocks: they would be lost or become plain copies. Text holding a "[... left out]" line is refused. Edit such a note block by block (get_child_blocks, update_block, insert_block_after, delete_block).';
   readonly inputSchema: JSONSchema = {
     type: 'object',
     properties: {

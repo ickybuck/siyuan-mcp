@@ -64,6 +64,21 @@ refused — remove the blank lines or use another tool.
 **Reading.** \`get_document_content\` for whole notes, \`get_block_kramdown\` for one block's exact
 source, \`unified_search\` to find things, \`get_document_tree\` for structure.
 
+**Reading part of a note.** \`get_document_content\` with \`heading\` returns one section; use a path
+(\`"Rules › Mail"\`) or the heading's block ID when the text repeats. A heading inside a column
+layout, quote or list ends its section where that container ends.
+
+By default you get only what the note itself holds. Database rows and embedded blocks or pages are
+left out, one line each naming the block and the call that reads it (\`render_database\` for a
+database). Referenced blocks are not expanded: the reference stays as \`((id "text"))\`.
+\`include_embedded: true\` returns all of it, referenced content as footnotes, at a size that can be
+many times larger. The default answer is assembled from each block's own markdown: the title is its
+first line and there is no front matter.
+
+**Never write a read back with \`update_document\`.** It replaces the whole note: a section would be
+all that is left, and databases and embeds would be lost or turned into plain copies. Text holding
+a left-out line is refused. Edit such a note block by block.
+
 **Reading a database without dragging its text along.** \`render_database\` returns every column of
 every row unless you pass \`fields\`, which limits it to the columns named — by field ID or exact
 name — and trims the column definitions to match. On a database whose rows carry prose this is the

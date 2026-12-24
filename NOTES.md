@@ -35,6 +35,40 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-24 — get_document_content: one section, databases and embeds left out
+
+**Who:** agent session
+**Branch / PR:** `build/job231-read-one-section`
+
+**Changed**
+- New arguments `heading` and `include_embedded` (`src/api/section.ts`). **Default behaviour changed
+  for every note:** the answer is built from the note's own blocks. Databases and embeds are one line
+  each, referenced blocks are not expanded, there is no front matter. `include_embedded: true` is the
+  old answer, byte for byte.
+- `update_document` refuses text holding one of the left-out lines (outside a code block).
+- Test without a SiYuan: `npm run build`, then `node __tests__/read-section.test.mjs`.
+
+**Learned**
+- A large answer has three causes, not two: database rows, embeds, and **the content of every
+  referenced block**, appended as footnotes (the export's reference mode 4). A note with neither a
+  database nor an embed can export at twenty times its own size. The first version of this change
+  missed it.
+- At 3.9.0 `exportMdContent` takes `refMode`, `embedMode`, `yfm`, `addTitle` (among others), but
+  nothing that leaves a database or an embed out (embed mode only picks content or quoted content),
+  and expanded content cannot be told from written content afterwards. So the export is used only
+  for the full answer. `getChildBlocks` returns each block's own markdown unexpanded, with a block
+  type, which also keeps a `#` line inside a code block from counting as a heading.
+- Exporting a heading block returns the whole section, with the document's front matter and a title
+  line; `yfm: false` and `addTitle: false` turn both off.
+
+**Left unfinished**
+- The embed block's markdown (`{{…}}`) and column layouts are taken from the kernel source; neither
+  was seen on a live instance. Database, heading, quote and reference shapes were.
+- A four-space indented code block quoting a left-out line is refused by `update_document`; a fenced
+  one is accepted.
+
+---
+
 ## 2026-12-23 — Optional authentication for the HTTP server
 
 **Who:** agent session
