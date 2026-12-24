@@ -65,15 +65,19 @@ refused — remove the blank lines or use another tool.
 source, \`unified_search\` to find things, \`get_document_tree\` for structure.
 
 **Reading part of a note.** \`get_document_content\` with \`heading\` returns one section; use a path
-(\`"Rules › Mail"\`) or the heading's block ID when the text repeats. Database rows and embedded
-blocks or pages are left out by default, one line each naming the block and the call that reads it
-(\`render_database\` for a database). \`include_embedded: true\` returns them, at a size that can be
-many times larger. A shortened answer says so at its top. **Never write it back with
-\`update_document\`** — the databases and embeds would be deleted. The full answer is no safer: they
-would come back as plain tables and copies. Edit such a note block by block.
+(\`"Rules › Mail"\`) or the heading's block ID when the text repeats. A heading inside a column
+layout, quote or list ends its section where that container ends.
 
-The shortened form is assembled from each block's own markdown, so it differs a little from the
-full one: no front matter, and block references appear as \`((id "text"))\`.
+By default you get only what the note itself holds. Database rows and embedded blocks or pages are
+left out, one line each naming the block and the call that reads it (\`render_database\` for a
+database). Referenced blocks are not expanded: the reference stays as \`((id "text"))\`.
+\`include_embedded: true\` returns all of it, referenced content as footnotes, at a size that can be
+many times larger. The default answer is assembled from each block's own markdown: the title is its
+first line and there is no front matter.
+
+**Never write a read back with \`update_document\`.** It replaces the whole note: a section would be
+all that is left, and databases and embeds would be lost or turned into plain copies. Text holding
+a left-out line is refused. Edit such a note block by block.
 
 **Reading a database without dragging its text along.** \`render_database\` returns every column of
 every row unless you pass \`fields\`, which limits it to the columns named — by field ID or exact

@@ -1,10 +1,13 @@
 /**
- * 整页读取的两种缩减：只取一个标题下的章节；数据库与嵌入块各只留一行。
+ * 读取笔记时默认只给它自己的内容：可只取一个标题下的章节；数据库、嵌入块各只留一行；
+ * 被引用块的内容不带。
  *
- * 内核的 Markdown 导出会把数据库的每一行和嵌入的整篇内容展开进正文，几万字的页面能变成
- * 上百万字，而且展开之后与手写内容无法区分。所以缩减版不从导出结果里删，而是用
- * getChildBlocks 的逐块 Markdown 拼出来：那里数据库和嵌入块保持原样未展开，标题和代码块
- * 由块类型区分，不靠正则猜。没有可省略的内容且未指定标题时，仍走原来的导出，一字不变。
+ * 内核的 Markdown 导出会展开数据库的每一行、嵌入的整篇内容，并把每个被引用块的全文附成
+ * 脚注，几万字的页面能变成几十万字。exportMdContent 的参数能改引用和嵌入的写法，但没有
+ * 任何一个能去掉数据库或嵌入内容（3.9.0），展开之后又和手写内容无法区分。所以默认回答
+ * 一律用 getChildBlocks 的逐块 Markdown 拼出来：那里数据库和嵌入块保持原样未展开，引用
+ * 保持 ((id "文字"))，标题和代码块由块类型区分。include_embedded 时仍走原来的导出，一字
+ * 不变。
  */
 
 import { unescapeIalValue } from '../utils/entities.js';
@@ -13,13 +16,13 @@ import type { SiyuanClient } from './client.js';
 export interface SectionReadOptions {
   /** 标题文字、用 › 连接的标题路径、或标题块 ID */
   heading?: string;
-  /** 数据库行和嵌入内容按导出原样返回 */
+  /** 数据库行、嵌入内容、被引用内容按导出原样返回 */
   includeEmbedded?: boolean;
 }
 
 export interface SectionReadResult {
   content: string;
-  /** 正文不是整页时，需要放在回答开头的说明 */
+  /** 正文不是全部内容时，需要放在回答开头的说明 */
   notes: string[];
 }
 
@@ -32,19 +35,32 @@ interface Node {
   children?: Node[];
 }
 
-interface Heading {
+interface Position {
   node: Node;
+  siblings: Node[];
+  index: number;
+}
+
+interface Heading extends Position {
   level: number;
   text: string;
   chain: string[];
-  siblings: Node[];
-  index: number;
 }
 
 const SEPARATOR = '›';
 const NEVER_EXPANDED = new Set(['h', 'c', 'p', 't', 'm', 'av', 'query_embed']);
 const EMBEDDED_MARK = /NodeAttributeView|\{\{/;
-const HEADING_LINE = /^[\s>*+-]*(?:\d+\.\s+)?(?:\[[ xX]\]\s*)?#{1,6}\s/m;
+/** 容器块给子块每一行加的前缀：引述、列表缩进和记号、任务框 */
+const PREFIX = String.raw`[\s>*+-]*(?:\d+\.\s+)?(?:\[[ xX]\]\s*)?`;
+const HEADING_LINE = new RegExp(`^${PREFIX}#{1,6}\\s`, 'm');
+const AV_LINE = new RegExp(`^(${PREFIX})<div data-type="NodeAttributeView"[^>]*></div>\\s*$`);
+const EMBED_LINE = new RegExp(`^(${PREFIX})\\{\\{(?!\\{)`);
+const FENCE = new RegExp(`^${PREFIX}(\`{3,}(?=[^\`]*$)|~{3,})`);
+const PLACEHOLDER = new RegExp(
+  `^${PREFIX}(?:#{1,6}\\s+)?\\[(?:database|embed) left out: block \\d{14}-[0-9a-z]{7}[,;]`
+);
+/** 块引用和指向块的链接；导出时两者都会带上目标的内容 */
+const BLOCK_REF = /(?:\(\((?=[^)]*["'])|\]\(siyuan:\/\/blocks\/)(\d{14}-[0-9a-z]{7})/g;
 const ROOT_EMBED = /^\{\{\s*select\s+\*\s+from\s+blocks\s+where\s+id\s*=\s*'(\d{14}-[0-9a-z]{7})'\s*\}\}$/i;
 const MAX_LISTED = 200;
 
@@ -65,45 +81,50 @@ export class SiyuanSectionApi {
     if (heading === undefined) {
       if (includeEmbedded) return { content: await this.export(documentId), notes: [] };
 
-      const nodes = await this.load(documentId, false);
-      if (!countOmitted(nodes).total) return { content: await this.export(documentId), notes: [] };
-      return this.shorten(await this.ownBlocks(documentId, nodes), []);
+      const { rootID, rootTitle } = await this.blockInfo(documentId);
+      if (rootID === documentId) {
+        const title = rootTitle ? [`# ${rootTitle}`] : [];
+        return this.shorten(await this.load(documentId, false), [], title);
+      }
+
+      // document_id 也可以是某个块：标题块给它的章节，其他块给它自己
+      const found = await this.find(await this.load(rootID, false), documentId);
+      if (!found) throw new Error(`Block ${documentId} was not found in note ${rootID}.`);
+      return this.shorten(found.node.type === 'h' ? sectionAt(found) : [found.node], []);
     }
 
     const found = pickHeading(await this.load(documentId, true), heading);
-    const level = found.level;
-    let end = found.index + 1;
-    while (end < found.siblings.length) {
-      const next = found.siblings[end];
-      if (next.type === 'h' && levelOf(next) <= level) break;
-      end++;
-    }
-    const blocks = found.siblings.slice(found.index, end);
-    const section = `Section: ${found.chain.join(` ${SEPARATOR} `)} (only this section, not the whole page)`;
+    const section =
+      `Section: ${found.chain.join(` ${SEPARATOR} `)} (only this section, not the whole page; ` +
+      `update_document would replace the whole note with this section)`;
 
     if (includeEmbedded) {
-      // 导出标题块会带上它下面的内容，也会带上整篇文档的 YAML 头，那部分不属于章节
-      const content = (await this.export(found.node.id)).replace(/^---\n[\s\S]*?\n---\n\s*/, '');
-      return { content, notes: [section] };
+      // 标题块的导出默认带整篇文档的 YAML 头和标题行。用参数关掉，不在结果里删，这样和
+      // 文档标题同名的真标题不会受影响。不认这两个参数的旧内核会忽略它们，YAML 头仍删掉。
+      const content = await this.export(found.node.id, { yfm: false, addTitle: false });
+      return { content: content.replace(/^---\n[\s\S]*?\n---\n\s*/, ''), notes: [section] };
     }
-    return this.shorten(blocks, [section]);
+    return this.shorten(sectionAt(found), [section]);
   }
 
-  /** document_id 也可能是某个块的 ID；那时子块不含它自己，标题行会丢 */
-  private async ownBlocks(id: string, children: Node[]): Promise<Node[]> {
-    const response = await this.client.request<{ rootID?: string }>('/api/block/getBlockInfo', {
-      id,
-    });
-    const rootID = response.data?.rootID;
-    if (!rootID || rootID === id) return children;
-
-    const found = headingsOf(await this.load(rootID, true)).find((h) => h.node.id === id);
-    return found ? [found.node, ...children] : children;
+  private async blockInfo(id: string): Promise<{ rootID: string; rootTitle?: string }> {
+    const response = await this.client.request<{ rootID: string; rootTitle?: string }>(
+      '/api/block/getBlockInfo',
+      { id }
+    );
+    if (response.code !== 0 || !response.data?.rootID) {
+      throw new Error(
+        `Cannot read ${id}: ${response.msg || 'no such block'}. get_document_content takes a note ` +
+          `or block ID; for a database ID (av_id) use render_database.`
+      );
+    }
+    return response.data;
   }
 
-  private async export(id: string): Promise<string> {
+  private async export(id: string, options: Record<string, boolean> = {}): Promise<string> {
     const response = await this.client.request<{ content: string }>('/api/export/exportMdContent', {
       id,
+      ...options,
     });
     return response.data.content;
   }
@@ -124,20 +145,53 @@ export class SiyuanSectionApi {
     return nodes;
   }
 
-  private async shorten(blocks: Node[], notes: string[]): Promise<SectionReadResult> {
-    const parts: string[] = [];
+  private async find(siblings: Node[], id: string): Promise<Position | undefined> {
+    for (const [index, node] of siblings.entries()) {
+      if (node.id === id) return { node, siblings, index };
+    }
+    for (const node of siblings) {
+      if (NEVER_EXPANDED.has(node.type)) continue;
+      const children = node.children ?? (await this.load(node.id, false));
+      const found = await this.find(children, id);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  private async shorten(
+    blocks: Node[],
+    notes: string[],
+    title: string[] = []
+  ): Promise<SectionReadResult> {
+    const parts: string[] = [...title];
     for (const block of blocks) {
       let markdown = (block.markdown ?? '').replace(/\n+$/, '');
       if (isOmitted(block)) {
         markdown = await this.placeholder(block);
       } else {
-        for (const inner of omittedWithin(block)) {
-          markdown = splice(markdown, inner.markdown ?? '', await this.placeholder(inner));
+        const inner = omittedWithin(block);
+        if (inner.length) {
+          const lines: Array<{ type: string; line: string }> = [];
+          for (const node of inner) {
+            lines.push({ type: node.type, line: await this.placeholder(node) });
+          }
+          markdown = replaceInOrder(markdown, lines);
         }
       }
       if (markdown.trim()) parts.push(markdown);
     }
+    const content = parts.join('\n\n');
 
+    const references = referencedIDs(content);
+    // 指向回答里自己的块：内容就在眼前，导出也不会另附
+    for (const id of idsWithin(blocks)) references.delete(id);
+    if (references.size) {
+      notes.unshift(
+        `Not repeated here: the content of ${references.size} referenced block` +
+          `${references.size > 1 ? 's' : ''}. Each reference stays in the text as ((id "text")). ` +
+          `include_embedded: true adds their content.`
+      );
+    }
     const { databases, embeds, total } = countOmitted(blocks);
     if (total) {
       const what = [
@@ -148,11 +202,10 @@ export class SiyuanSectionApi {
         .join(' and ');
       notes.unshift(
         `Left out: ${what}, one [... left out] line each. This is NOT the whole page. ` +
-          `Never write this text back with update_document: that would delete them. ` +
-          `Pass include_embedded: true to get them.`
+          `Never write this text back with update_document. Pass include_embedded: true to get them.`
       );
     }
-    return { content: parts.join('\n\n'), notes };
+    return { content, notes };
   }
 
   private async placeholder(node: Node): Promise<string> {
@@ -194,6 +247,21 @@ export class SiyuanSectionApi {
   }
 }
 
+/** 标题块到下一个同级或更高级标题之前（同一个父块内） */
+function sectionAt({ node, siblings, index }: Position): Node[] {
+  let end = index + 1;
+  while (end < siblings.length) {
+    const next = siblings[end];
+    if (next.type === 'h' && levelOf(next) <= levelOf(node)) break;
+    end++;
+  }
+  return siblings.slice(index, end);
+}
+
+function idsWithin(nodes: Node[]): string[] {
+  return nodes.flatMap((node) => [node.id, ...idsWithin(node.children ?? [])]);
+}
+
 function omittedWithin(node: Node): Node[] {
   return (node.children ?? []).flatMap((child) =>
     isOmitted(child) ? [child] : omittedWithin(child)
@@ -206,26 +274,65 @@ function countOmitted(nodes: Node[]) {
   return { databases, embeds: all.length - databases, total: all.length };
 }
 
+/** 每一行是否属于围栏代码块（含围栏行本身） */
+function fencedLines(lines: string[]): boolean[] {
+  let open: string | undefined;
+  return lines.map((line) => {
+    const fence = FENCE.exec(line)?.[1];
+    if (open) {
+      if (fence && fence.startsWith(open) && line.trimEnd().endsWith(fence)) open = undefined;
+      return true;
+    }
+    open = fence;
+    return Boolean(fence);
+  });
+}
+
 /**
- * 在容器块的 Markdown 里把一个子块换成一行。容器给子块的每一行加了前缀（引述的 >、
- * 列表缩进），所以按行尾匹配并保留前缀。围栏代码里的同样文字不动。
+ * 在容器块的 Markdown 里，把第 n 个数据库行、第 n 个嵌入行换成第 n 个同类子块的占位行。
+ * 按出现顺序对应，前缀保留，围栏代码里的同样文字不算。
  */
-function splice(parent: string, child: string, replacement: string): string {
-  const lines = parent.split('\n');
-  const wanted = child.trim().split('\n');
-  let fenced = false;
+function replaceInOrder(markdown: string, omitted: Array<{ type: string; line: string }>): string {
+  const lines = markdown.split('\n');
+  const fenced = fencedLines(lines);
+  const databases = omitted.filter((o) => o.type === 'av');
+  const embeds = omitted.filter((o) => o.type === 'query_embed');
+  const out: string[] = [];
 
-  for (let at = 0; at + wanted.length <= lines.length; at++) {
-    if (/^[\s>*+-]*(```|~~~)/.test(lines[at])) fenced = !fenced;
-    if (fenced) continue;
-    if (!wanted.every((line, i) => lines[at + i].trimEnd().endsWith(line.trim()))) continue;
-
-    const first = lines[at].trimEnd();
-    const prefix = first.slice(0, first.length - wanted[0].trim().length);
-    lines.splice(at, wanted.length, prefix + replacement);
-    return lines.join('\n');
+  for (let at = 0; at < lines.length; at++) {
+    const database = fenced[at] ? null : AV_LINE.exec(lines[at]);
+    const embed = fenced[at] ? null : EMBED_LINE.exec(lines[at]);
+    if (database && databases.length) {
+      out.push(database[1] + databases.shift()!.line);
+    } else if (embed && embeds.length) {
+      while (at + 1 < lines.length && !lines[at].trimEnd().endsWith('}}')) at++;
+      out.push(embed[1] + embeds.shift()!.line);
+    } else {
+      out.push(lines[at]);
+    }
   }
-  return `${parent}\n\n${replacement}`;
+  // 没对上的也要在回答里出现，不能悄悄少掉
+  for (const rest of [...databases, ...embeds]) out.push('', rest.line);
+  return out.join('\n');
+}
+
+/** 正文里（代码之外）引用了哪些块 */
+function referencedIDs(markdown: string): Set<string> {
+  const lines = markdown.split('\n');
+  const fenced = fencedLines(lines);
+  const ids = new Set<string>();
+  lines.forEach((line, at) => {
+    if (fenced[at]) return;
+    for (const match of line.replace(/`[^`]*`/g, '').matchAll(BLOCK_REF)) ids.add(match[1]);
+  });
+  return ids;
+}
+
+/** 代码块之外的第一条占位行；写回整篇时用来拒绝缩减过的文本 */
+export function findPlaceholderLine(markdown: string): string | undefined {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const fenced = fencedLines(lines);
+  return lines.find((line, at) => !fenced[at] && PLACEHOLDER.test(line));
 }
 
 function headingsOf(nodes: Node[], above: string[] = []): Heading[] {

@@ -15,7 +15,7 @@ export class GetDocumentContentHandler extends BaseToolHandler<
 > {
   readonly name = 'get_document_content';
   readonly annotations = { readOnlyHint: true } as const;
-  readonly description = 'Read the markdown content of a note in SiYuan, whole or one section (heading), with optional pagination. By default the rows of databases and the content of embedded blocks and pages are NOT included: one "[... left out]" line stands for each, with its id and the call that reads it, and the answer says so at the top. Pass include_embedded: true for everything. Do not write what you read here back with update_document: with rows left out it deletes the databases and embeds, and with include_embedded it replaces them with plain copies. To edit, use get_child_blocks and then update_block, insert_block_after or delete_block on single blocks.';
+  readonly description = 'Read the markdown content of a note in SiYuan, whole or one section (heading), with optional pagination. By default you get only what the note itself holds: database rows and the content of embedded blocks and pages are NOT included (one "[... left out]" line stands for each, with its id and the call that reads it), and the content of referenced blocks is not appended (each reference stays as ((id "text"))). The answer says so at the top. Pass include_embedded: true for everything, with referenced content as footnotes. Do not write what you read here back with update_document: a section would replace the whole note, left-out databases and embeds would be lost, and with include_embedded they become plain copies. To edit, use get_child_blocks and then update_block, insert_block_after or delete_block on single blocks. An ID of a single block reads that block (a heading: its section); for a database ID use render_database.';
   readonly inputSchema: JSONSchema = {
     type: 'object',
     properties: {
@@ -34,11 +34,11 @@ export class GetDocumentContentHandler extends BaseToolHandler<
       },
       heading: {
         type: 'string',
-        description: 'Return only this section: the heading and everything under it, down to the next heading of the same or a higher level. Give the heading text, a path such as "Rules › Mail" when the text occurs more than once, or the heading block ID. No match, or more than one, is an error that lists the headings. offset and limit then count lines of the section.',
+        description: 'Return only this section: the heading and everything under it, down to the next heading of the same or a higher level. Give the heading text, a path such as "Rules › Mail" when the text occurs more than once, or the heading block ID. No match, or more than one, is an error that lists the headings. A heading inside a column layout, quote or list ends its section where that column or container ends. offset and limit then count lines of the section.',
       },
       include_embedded: {
         type: 'boolean',
-        description: 'Include database rows and the content of embedded blocks and pages. Default false; such a page can be many times larger.',
+        description: 'Include database rows, the content of embedded blocks and pages, and the content of referenced blocks (footnotes). Default false; with them a page can be many times larger.',
         default: false,
       },
     },
@@ -171,7 +171,7 @@ export class UpdateDocumentHandler extends BaseToolHandler<
 > {
   readonly name = 'update_document';
   readonly annotations = { readOnlyHint: false, destructiveHint: true } as const;
-  readonly description = 'Replace the entire content of a note in SiYuan with new markdown content. Multi-block markdown is what this tool is for — headings, paragraphs, lists and tables all land. It writes the new content first and only then removes the old blocks, so a failure leaves the original in place rather than an empty document, and it reads back at each step. Use update_block instead to change one block inside a large note without resending the rest. Never pass it text read with get_document_content from a note that holds databases or embedded blocks: they are replaced by the placeholder lines or by plain copies. Edit such a note block by block (get_child_blocks, update_block, insert_block_after, delete_block).';
+  readonly description = 'Replace the entire content of a note in SiYuan with new markdown content. Multi-block markdown is what this tool is for — headings, paragraphs, lists and tables all land. It writes the new content first and only then removes the old blocks, so a failure leaves the original in place rather than an empty document, and it reads back at each step. Use update_block instead to change one block inside a large note without resending the rest. The content replaces the whole note, so a section read with get_document_content(heading) written here would be all that is left. Never pass it text read from a note that holds databases or embedded blocks: they would be lost or become plain copies. Text holding a "[... left out]" line is refused. Edit such a note block by block (get_child_blocks, update_block, insert_block_after, delete_block).';
   readonly inputSchema: JSONSchema = {
     type: 'object',
     properties: {

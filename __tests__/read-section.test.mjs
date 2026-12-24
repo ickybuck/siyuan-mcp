@@ -1,13 +1,19 @@
 // get_document_content: one section, and databases/embeds left out. Needs no SiYuan: a stand-in
 // HTTP server on 127.0.0.1 serves invented pages. Run `npm run build`, then
 // `node __tests__/read-section.test.mjs`.
+//
+// The stand-in's export does what a 3.9.0 kernel does: front matter and the title as an H1 unless
+// yfm / addTitle are false, databases and embeds expanded, and every referenced block's content
+// appended as a footnote. getChildBlocks returns each block's own markdown, nothing expanded.
 
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
 
 const { createSiyuanTools } = await import('../dist/src/index.js');
-const { GetDocumentContentHandler } = await import('../dist/mcp-server/handlers/document.js');
+const { GetDocumentContentHandler, UpdateDocumentHandler } = await import(
+  '../dist/mcp-server/handlers/document.js'
+);
 
 let n = 0;
 const nextId = () => `20990101000000-${String(++n).padStart(7, '0')}`;
@@ -84,8 +90,28 @@ const twin2 = h(2, 'Twin');
 const quotedHeading = h(3, 'Inside a quote');
 const headingQuote = quote([quotedHeading, p('Quoted section text.')]);
 
+// A page with many references and nothing else embedded.
+const referenced = new Map(
+  Array.from({ length: 40 }, (_, i) => [nextId(), `REFERENCED BODY ${i}. ${'water '.repeat(2500)}`])
+);
+const refBlocks = [h(1, 'Index'), h(2, 'Links')].concat(
+  [...referenced.keys()].map((id, i) => p(`See ((${id} "note ${i}")) for more.`))
+);
+// A block link counts as a reference in the export; a reference to the page itself does not.
+const linked = nextId();
+referenced.set(linked, 'REFERENCED BODY behind a link.');
+refBlocks.push(p(`A [link](siyuan://blocks/${linked}) and ((${refBlocks[0].id} "the top")).`));
+
+// A container where an earlier line ends exactly like the embed that follows it.
+const lookalike = `{{select * from blocks where id='${TARGET}'}}`;
+const trickEmbed = embed(`select * from blocks where id='${TARGET}'`, 'EMBEDDED PAGE BODY');
+const trick = quote([p(`Type ${lookalike}`), code(lookalike), trickEmbed]);
+
 const BIG = '20990101000000-bigpage';
 const PLAIN = '20990101000000-plainpg';
+const REFS = '20990101000000-refspag';
+const TRICK = '20990101000000-trickpg';
+const WRITE = '20990101000000-writepg';
 const plainBlocks = [h(1, 'Only'), p('Nothing embedded here.')];
 const pages = new Map([
   [
@@ -94,27 +120,68 @@ const pages = new Map([
       inQuote, appendix, ...long, twin1, p('first'), twin2, p('second'), headingQuote],
   ],
   [PLAIN, plainBlocks],
+  [REFS, refBlocks],
+  [TRICK, [trick]],
+  [WRITE, [p('Old text.')]],
 ]);
+// The big page's title has the same text as its first heading.
+const titles = new Map([[BIG, 'Garden']]);
+const titleOf = (id) => titles.get(id) ?? 'Invented';
 
 const expand = (block) => {
   if (block.expanded) return block.expanded;
   if (block.children) return block.wrap(block.children.map(expand));
   return block.markdown;
 };
-const FRONT = '---\ntitle: Invented\n---\n\n';
+const level = (b) => Number(b.subType?.slice(1));
 
-/** What the kernel's export would give: everything expanded; a heading brings its children. */
-function exportOf(id) {
-  if (pages.has(id)) return FRONT + pages.get(id).map(expand).join('\n\n') + '\n';
-  for (const blocks of pages.values()) {
-    const at = blocks.findIndex((b) => b.id === id);
-    if (at < 0) continue;
-    const level = (b) => Number(b.subType?.slice(1));
-    let end = at + 1;
-    while (end < blocks.length && !(blocks[end].type === 'h' && level(blocks[end]) <= level(blocks[at]))) end++;
-    return FRONT + blocks.slice(at, end).map(expand).join('\n\n') + '\n';
+function sectionOf(blocks, at) {
+  let end = at + 1;
+  while (end < blocks.length && !(blocks[end].type === 'h' && level(blocks[end]) <= level(blocks[at]))) end++;
+  return blocks.slice(at, end);
+}
+
+/** The blocks a block ID stands for, and the page it is on. A heading brings its section. */
+function locate(id, blocks, root) {
+  for (const [at, block] of blocks.entries()) {
+    if (block.id === id) return { root, blocks: block.type === 'h' ? sectionOf(blocks, at) : [block] };
+    const inner = block.children && locate(id, block.children, root);
+    if (inner) return inner;
   }
-  return '';
+}
+
+function lookup(id) {
+  if (pages.has(id)) return { root: id, blocks: pages.get(id) };
+  for (const [root, blocks] of pages) {
+    const found = locate(id, blocks, root);
+    if (found) return found;
+  }
+}
+
+/** What the kernel's export would give. */
+function exportOf(id, { yfm = true, addTitle = true } = {}) {
+  const found = lookup(id);
+  if (!found) return '';
+  const notes = [];
+  const text = found.blocks
+    .map(expand)
+    .join('\n\n')
+    .replace(/\(\(([\w-]+) "([^"]*)"\)\)/g, (all, ref, anchor) => {
+      if (!referenced.has(ref)) return all;
+      notes.push(`[^${notes.length + 1}]: ${referenced.get(ref)}`);
+      return `${anchor}[^${notes.length}]`;
+    })
+    .replace(/\[([^\]]*)\]\(siyuan:\/\/blocks\/([\w-]+)\)/g, (all, anchor, ref) => {
+      if (!referenced.has(ref)) return all;
+      notes.push(`[^${notes.length + 1}]: ${referenced.get(ref)}`);
+      return `${anchor}[^${notes.length}]`;
+    });
+  return (
+    (yfm ? `---\ntitle: ${titleOf(found.root)}\n---\n\n` : '') +
+    (addTitle ? `# ${titleOf(found.root)}\n\n` : '') +
+    [text, ...notes].join('\n\n') +
+    '\n'
+  );
 }
 
 function find(id, blocks) {
@@ -138,14 +205,31 @@ before(async () => {
       calls.push(req.url);
       const all = [...pages.values()].flat();
       let data = null;
-      if (req.url === '/api/export/exportMdContent') data = { content: exportOf(body.id) };
+      let answer = 0;
+      if (req.url === '/api/export/exportMdContent') data = { content: exportOf(body.id, body) };
       else if (req.url === '/api/block/getChildBlocks') {
-        const children = pages.get(body.id) ?? find(body.id, all)?.children ?? [];
+        const block = find(body.id, all);
+        const children =
+          pages.get(body.id) ??
+          (block?.type === 'h' ? lookup(body.id).blocks.slice(1) : (block?.children ?? []));
         data = children.map(({ id, type, subType, content, markdown }) => ({ id, type, subType, content, markdown }));
-      } else if (req.url === '/api/block/getBlockInfo') data = { rootID: pages.has(body.id) ? body.id : BIG };
-      else if (req.url === '/api/av/renderAttributeView') data = { view: { rows: [], rowCount: rows } };
+      } else if (req.url === '/api/block/getBlockInfo') {
+        const found = lookup(body.id);
+        if (found) data = { rootID: found.root, rootTitle: titleOf(found.root) };
+        else answer = -1;
+      } else if (req.url === '/api/av/renderAttributeView') data = { view: { rows: [], rowCount: rows } };
+      else if (req.url === '/api/block/appendBlock') {
+        const added = p(body.data);
+        pages.get(body.parentID).push(added);
+        data = [{ doOperations: [{ id: added.id, action: 'insert' }] }];
+      } else if (req.url === '/api/block/deleteBlock') {
+        for (const blocks of pages.values()) {
+          const at = blocks.findIndex((b) => b.id === body.id);
+          if (at >= 0) blocks.splice(at, 1);
+        }
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: 0, msg: '', data }));
+      res.end(JSON.stringify({ code: answer, msg: answer ? 'block not found' : '', data }));
     });
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -160,8 +244,85 @@ const body = (answer) => answer.slice(answer.indexOf('--- End Info ---\n\n') + 1
 const header = (answer) => answer.slice(0, answer.indexOf('--- End Info ---'));
 const today = (content) => `--- Document Info ---\nTotal Lines: ${content.split('\n').length}\n--- End Info ---\n\n${content}`;
 
-test('a page with nothing embedded answers exactly as before', async () => {
-  assert.equal(await read({ document_id: PLAIN }), today(exportOf(PLAIN)));
+test('a page with nothing to leave out is its own blocks under its title, with no warning', async () => {
+  assert.equal(await read({ document_id: PLAIN }), today('# Invented\n\n# Only\n\nNothing embedded here.'));
+});
+
+test('referenced blocks are not repeated; the reference stays and the top says how many', async () => {
+  const answer = await read({ document_id: REFS });
+  assert.doesNotMatch(answer, /REFERENCED BODY|\[\^\d/);
+  assert.equal(body(answer), ['# Invented', ...refBlocks.map((b) => b.markdown)].join('\n\n'));
+  assert.match(header(answer), /content of 41 referenced blocks/);
+  assert.doesNotMatch(header(answer), /NOT the whole page/);
+});
+
+test('a section does not carry referenced content either', async () => {
+  const answer = await read({ document_id: REFS, heading: 'Links' });
+  assert.equal(body(answer), refBlocks.slice(1).map((b) => b.markdown).join('\n\n'));
+  // The reference to the page's own title heading is outside this section, so it counts here.
+  assert.match(header(answer), /content of 42 referenced blocks/);
+});
+
+test('include_embedded brings referenced content back, byte for byte as before', async () => {
+  assert.equal(await read({ document_id: REFS, include_embedded: true }), today(exportOf(REFS)));
+});
+
+test('size on a page with many references', async (t) => {
+  const full = (await read({ document_id: REFS, include_embedded: true })).length;
+  const short = (await read({ document_id: REFS })).length;
+  const section = (await read({ document_id: REFS, heading: 'Links' })).length;
+  t.diagnostic(`references: whole ${full} chars, by default ${short} chars, section "Links" ${section} chars`);
+  assert.ok(short < full / 20);
+});
+
+test('a section with include_embedded has no added title, and keeps a heading that equals it', async () => {
+  const answer = await read({ document_id: BIG, heading: 'Garden', include_embedded: true });
+  assert.ok(body(answer).startsWith('# Garden\n\nIntro line.'), body(answer).slice(0, 60));
+  const rulesAnswer = await read({ document_id: BIG, heading: 'Rules', include_embedded: true });
+  assert.ok(body(rulesAnswer).startsWith('## Rules\n\n'), body(rulesAnswer).slice(0, 60));
+});
+
+test('a section warns that writing it back replaces the whole note', async () => {
+  for (const include_embedded of [false, true]) {
+    const answer = await read({ document_id: BIG, heading: 'Rules', include_embedded });
+    assert.match(header(answer), /update_document would replace the whole note with this section/);
+  }
+});
+
+test('the left-out line replaces the embed itself, not an earlier line that ends like it', async () => {
+  const text = body(await read({ document_id: TRICK }));
+  assert.ok(text.includes(`> Type ${lookalike}\n`), text);
+  assert.ok(text.includes(`> \`\`\`\n> ${lookalike}\n> \`\`\``), text);
+  assert.match(text, /\n> \[embed left out: [^\n]*$/);
+});
+
+test('a block ID as input: the block, a heading\'s section, or the left-out line', async () => {
+  assert.equal(body(await read({ document_id: rulesText.id })), 'Water early.');
+  assert.match(body(await read({ document_id: rules.id })), /^## Rules\n\nWater early\./);
+  assert.match(body(await read({ document_id: db.id })), /^\[database left out: block [\w-]+, av_id/);
+  assert.match(body(await read({ document_id: inQuote.id })), /^> Quoted before\.\n> \n> \[database left out/);
+});
+
+test('an ID that is no block, such as a database ID, is an error that says what to call', async () => {
+  await assert.rejects(read({ document_id: db.avId }), /render_database/);
+});
+
+const write = (content) =>
+  new UpdateDocumentHandler().safeExecute({ document_id: WRITE, content }, context);
+
+test('update_document refuses text holding a left-out line, before writing anything', async () => {
+  const shortened = body(await read({ document_id: BIG }));
+  calls.length = 0;
+  for (const text of [shortened, '> [embed left out: block 20990101000000-abcdefg, a query; x]']) {
+    await assert.rejects(write(text), /left-out line.*get_child_blocks.*update_block/s);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('a note that quotes such a line in a code block can still be written', async () => {
+  const line = '[database left out: block 20990101000000-abcdefg, av_id x; read it with render_database]';
+  const result = await write(`How it looks:\n\n\`\`\`\n${line}\n\`\`\`\n\nAnd inline: \`${line}\``);
+  assert.equal(result.success, true);
 });
 
 test('include_embedded brings databases and embeds back, byte for byte as before', async () => {

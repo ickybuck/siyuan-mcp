@@ -181,7 +181,7 @@ Once configured, you can interact with SiYuan through natural language. The serv
 - **unified_search** - Unified search tool: search by content, filename, tag, or any combination
 
 ### 📄 Document Operations
-- **get_document_content** - Get the markdown content of a document, or of one section (`heading`). Database rows and embedded blocks are left out unless `include_embedded` is true, and the answer says so; do not write a note read this way back with `update_document`
+- **get_document_content** - Get the markdown content of a document, or of one section (`heading`). Database rows, embedded blocks and the content of referenced blocks are left out unless `include_embedded` is true, and the answer says so; do not write a note read this way back with `update_document`
 - **create_document** - Create a new document
 - **append_to_document** - Append content to an existing document
 - **update_document** - Update (overwrite) document content
