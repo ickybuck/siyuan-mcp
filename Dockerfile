@@ -1,7 +1,12 @@
 # syntax=docker/dockerfile:1
 
+# Base pinned to the Node Active LTS line (Node 26 "Lithium", Active LTS from 2026-10-28,
+# https://github.com/nodejs/Release) by version and registry digest, so a rebuild cannot
+# drift onto a different base. Docker Official Image docker.io/library/node only.
+ARG NODE_IMAGE=node:26.15.0-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
+
 # ---- build stage ----
-FROM node:20-alpine AS build
+FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 
 # Install all dependencies (including dev) so TypeScript can compile
@@ -18,7 +23,7 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ---- runtime stage ----
-FROM node:20-alpine AS runtime
+FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production \

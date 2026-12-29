@@ -184,10 +184,60 @@ export interface NewItemFromTemplateResult {
  * 这里接受直观的值（字符串、数字、布尔、数组），按字段类型转换。已经是完整
  * Value 结构的输入会原样透传，作为逃生出口。
  *
+ * 任何无法安全转换的值都会被拒绝，而不是被 String() 变成 "[object Object]" 写进去
+ * ——那样的写入照样返回成功，数据却已经坏了。
+ *
  * @param keyType 字段类型
  * @param value 友好值，或已构造好的 Value 对象
+ * @param where 出错时如何称呼这个单元格，例如 'field "abc" (row 3)'；出现在错误信息开头
  */
-export function normalizeValue(keyType: AvKeyType | 'block', value: any): any {
+export function normalizeValue(keyType: AvKeyType | 'block', value: any, where?: string): any {
+  try {
+    return normalizeValueInner(keyType, value);
+  } catch (e: any) {
+    if (!where) throw e;
+    throw new Error(`${where}: ${e?.message ?? e}`);
+  }
+}
+
+/** 文本类字段：内容都是一个字符串 */
+const TEXT_LIKE_KEY_TYPES = new Set(['block', 'text', 'template', 'url', 'email', 'phone']);
+
+function describeShape(value: any): string {
+  if (Array.isArray(value)) return 'an array';
+  if (value === null) return 'null';
+  if (typeof value === 'object') {
+    const keys = Object.keys(value);
+    return keys.length ? `an object with keys ${keys.slice(0, 6).map((k) => `"${k}"`).join(', ')}` : 'an empty object';
+  }
+  return `a ${typeof value}`;
+}
+
+/**
+ * 文本类单元格的内容。
+ *
+ * 字符串原样使用；数字、布尔转成字符串（一直如此，属于明确的意图）；null/undefined 视为清空。
+ * 对象只接受 {content: "<string>"}（可带 type 等其他键，例如 {type: "text", content: "..."}），
+ * 取其 content。其他一律拒绝：String() 会把它们变成 "[object Object]" 或 "a,b"。
+ */
+function textContent(keyType: string, value: any): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'object' && !Array.isArray(value) && typeof value.content === 'string') {
+    return value.content;
+  }
+  throw new Error(
+    `a ${keyType} cell takes a plain string, but got ${describeShape(value)}` +
+      (value && typeof value === 'object' && 'content' in value && !Array.isArray(value)
+        ? ` whose "content" is ${describeShape(value.content)}, not a string`
+        : '') +
+      `. Pass the text itself, e.g. "some text" (an object of the form {"content": "some text"} is also accepted). ` +
+      `Nothing was written: storing it would have saved the literal text "${String(value).slice(0, 40)}".`
+  );
+}
+
+function normalizeValueInner(keyType: AvKeyType | 'block', value: any): any {
   // 已经是 Value 结构（包含该类型对应的键）时原样透传
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
     const verboseKeys = [
@@ -195,6 +245,25 @@ export function normalizeValue(keyType: AvKeyType | 'block', value: any): any {
       'phone', 'mAsset', 'checkbox', 'template', 'relation', 'rollup',
     ];
     if (verboseKeys.some((k) => k in value)) {
+      // 逃生出口也不能把对象当文本内容写进去：内核会把它存成 "[object Object]" 或直接丢弃
+      for (const k of TEXT_LIKE_KEY_TYPES) {
+        const inner = value[k];
+        if (inner && typeof inner === 'object' && 'content' in inner && typeof inner.content !== 'string') {
+          throw new Error(
+            `the verbose value {"${k}": {"content": ...}} needs "content" to be a string, but got ${describeShape(inner.content)}. Nothing was written.`
+          );
+        }
+      }
+      const rel = value.relation;
+      if (rel && typeof rel === 'object' && Array.isArray(rel.blockIDs)) {
+        for (const id of rel.blockIDs) {
+          if (typeof id !== 'string' || !NODE_ID_PATTERN.test(id)) {
+            throw new Error(
+              `the verbose value {"relation": {"blockIDs": [...]}} takes target row IDs only, but one entry is ${typeof id === 'string' ? `the text ${JSON.stringify(id.slice(0, 40))}` : describeShape(id)}. Nothing was written.`
+            );
+          }
+        }
+      }
       return value;
     }
   }
@@ -203,15 +272,24 @@ export function normalizeValue(keyType: AvKeyType | 'block', value: any): any {
 
   switch (keyType) {
     case 'block':
-      return { block: { content: String(value ?? '') } };
-
     case 'text':
     case 'template':
-      return { [keyType === 'template' ? 'template' : 'text']: { content: String(value ?? '') } };
+    case 'url':
+    case 'email':
+    case 'phone':
+      return { [keyType]: { content: textContent(keyType, value) } };
 
-    case 'number':
+    case 'number': {
       if (isEmpty) return { number: { isNotEmpty: false } };
-      return { number: { content: Number(value), isNotEmpty: true } };
+      if (typeof value !== 'number' && typeof value !== 'string') {
+        throw new Error(`a number cell takes a number (or a numeric string), but got ${describeShape(value)}. Nothing was written.`);
+      }
+      const n = Number(value);
+      if (!Number.isFinite(n)) {
+        throw new Error(`a number cell takes a number (or a numeric string), but got ${JSON.stringify(value)}. Nothing was written.`);
+      }
+      return { number: { content: n, isNotEmpty: true } };
+    }
 
     case 'date': {
       if (isEmpty) return { date: { isNotEmpty: false } };
@@ -227,12 +305,10 @@ export function normalizeValue(keyType: AvKeyType | 'block', value: any): any {
       if (isEmpty) return { mSelect: [] };
       return { mSelect: (Array.isArray(value) ? value : [value]).map(toSelectOption) };
 
-    case 'url':
-    case 'email':
-    case 'phone':
-      return { [keyType]: { content: String(value ?? '') } };
-
     case 'checkbox':
+      if (value !== null && typeof value === 'object') {
+        throw new Error(`a checkbox cell takes true or false, but got ${describeShape(value)}. Nothing was written.`);
+      }
       return { checkbox: { checked: Boolean(value) } };
 
     case 'mAsset':
@@ -243,10 +319,25 @@ export function normalizeValue(keyType: AvKeyType | 'block', value: any): any {
         ),
       };
 
-    case 'relation':
+    case 'relation': {
       // 友好形式：目标行 ID 数组（或单个 ID）
       if (isEmpty) return { relation: { blockIDs: [] } };
-      return { relation: { blockIDs: Array.isArray(value) ? value.map(String) : [String(value)] } };
+      // 关联单元格只存目标行 ID。对象会被存成 "[object Object]"，名字之类的普通文本会被
+      // 当作 ID 存进去——两者都"写入成功"，界面上却什么也显示不出来。只接受合法的行 ID。
+      const ids = Array.isArray(value) ? value : [value];
+      for (const id of ids) {
+        if (typeof id !== 'string' || !NODE_ID_PATTERN.test(id)) {
+          throw new Error(
+            `a relation cell takes target row IDs (14 digits, a hyphen, 7 lowercase alphanumerics, e.g. 20260101120000-abc1234), ` +
+              `as one string or an array of strings, but one entry is ` +
+              (typeof id === 'string' ? `the text ${JSON.stringify(id.slice(0, 40))}` : describeShape(id)) +
+              `. A name or other text is not a link: look the target row's ID up with render_database or ` +
+              `get_database_primary_key_values on the related database. Pass null or [] to clear. Nothing was written.`
+          );
+        }
+      }
+      return { relation: { blockIDs: ids } };
+    }
 
     default:
       // created/updated/lineNumber/rollup 由思源自行计算，不接受直接写入
@@ -262,8 +353,18 @@ export function normalizeValue(keyType: AvKeyType | 'block', value: any): any {
  * 有意的两个值），但空白没有任何合理用途，属于纯粹的输入噪音，因此在这里去除。
  */
 function toSelectOption(v: any): { content: string; color: string } {
-  if (v !== null && typeof v === 'object' && 'content' in v) {
+  if (v !== null && typeof v === 'object' && !Array.isArray(v) && 'content' in v) {
+    if (typeof v.content !== 'string' && typeof v.content !== 'number') {
+      throw new Error(
+        `a select option's "content" must be its name as a string, but got ${describeShape(v.content)}. Nothing was written.`
+      );
+    }
     return { content: String(v.content).trim(), color: String(v.color ?? '1') };
+  }
+  if (v === null || typeof v === 'object') {
+    throw new Error(
+      `a select option is its name as a string (or {"content": "<name>", "color": "<n>"}), but got ${describeShape(v)}. Nothing was written.`
+    );
   }
   return { content: String(v).trim(), color: '1' };
 }
@@ -642,7 +743,7 @@ export class SiyuanAvApi {
         `Unknown field ID "${keyID}". Values written to unknown fields are silently discarded; check the schema with get_database.`
       );
     }
-    const normalized = normalizeValue(keyType, value);
+    const normalized = normalizeValue(keyType, value, `field "${keyID}" (${keyType})`);
 
     const response = await this.client.request('/api/av/setAttributeViewBlockAttr', {
       avID,
@@ -828,7 +929,7 @@ export class SiyuanAvApi {
       }
     }
 
-    const blocksValues = rows.map((row) => {
+    const blocksValues = rows.map((row, rowIndex) => {
       // 显式 item_id 会被内核采纳为行 ID，重复提交同一 ID 不会重复建行——
       // 这是让批量导入可安全重试、可断点续传的唯一手段
       const itemID = row[ITEM_ID_KEY] as string | undefined;
@@ -842,7 +943,11 @@ export class SiyuanAvApi {
         .map(([keyID, value]) => ({
           keyID,
           ...(itemID ? { blockID: itemID } : {}),
-          ...normalizeValue(keyTypes.get(keyID)!, value),
+          ...normalizeValue(
+            keyTypes.get(keyID)!,
+            value,
+            `row ${rowIndex + 1}, field "${keyID}" (${keyTypes.get(keyID)})`
+          ),
         }));
     });
 
@@ -887,15 +992,27 @@ export class SiyuanAvApi {
       }
     }
 
+    // 先把所有值规范化完再写：一个无法转换的值必须在任何分块落盘之前被拒绝，
+    // 否则前面的分块已经写进去，调用方拿到的是一个只写了一半的错误。
+    const normalized = updates.map((u, index) => ({
+      itemID: u.itemID,
+      keyID: u.keyID,
+      value: normalizeValue(
+        keyTypes.get(u.keyID)!,
+        u.value,
+        `update ${index + 1}, field "${u.keyID}" (${keyTypes.get(u.keyID)})`
+      ),
+    }));
+
     let chunks = 0;
-    for (let i = 0; i < updates.length; i += chunkSize) {
-      const slice = updates.slice(i, i + chunkSize).map((u) => ({
+    for (let i = 0; i < normalized.length; i += chunkSize) {
+      const slice = normalized.slice(i, i + chunkSize).map((u) => ({
         avID,
         keyID: u.keyID,
         // itemID, not rowID — rowID is deprecated (siyuan-note/siyuan#15727) and
         // the kernel rejects it outright as of the version this connector targets.
         itemID: u.itemID,
-        value: { keyID: u.keyID, ...normalizeValue(keyTypes.get(u.keyID)!, u.value) },
+        value: { keyID: u.keyID, ...u.value },
       }));
 
       const response = await this.client.request('/api/av/batchSetAttributeViewBlockAttrs', {
@@ -909,7 +1026,104 @@ export class SiyuanAvApi {
       chunks++;
     }
 
+    await this.confirmCellsStored(avID, normalized);
+
     return { updated: updates.length, chunks };
+  }
+
+  /**
+   * 写后读回文本类与关联单元格（set_database_cells 及所有走 batchSetCells 的路径）。
+   *
+   * 这两类最容易"写成功但内容是错的"：对象被存成 "[object Object]"，名字被当作行 ID。
+   * 规范化已经拦住了已知的形状；这里再按存下来的实际内容核对一遍，读回的值与写入的
+   * 不一致就报错并点名单元格。同一单元格写了多次时以最后一次为准。其他类型（数字、
+   * 日期、选项……）内核会做自己的转换，逐字比对容易误报，不在这里核对。
+   */
+  private async confirmCellsStored(
+    avID: string,
+    cells: Array<{ itemID: string; keyID: string; value: any }>
+  ): Promise<void> {
+    const expected = new Map<string, { itemID: string; keyID: string; kind: string; want: any }>();
+    for (const c of cells) {
+      const textKind = [...TEXT_LIKE_KEY_TYPES].find((k) => c.value?.[k] && typeof c.value[k] === 'object');
+      if (textKind && typeof c.value[textKind].content === 'string') {
+        expected.set(`${c.keyID}|${c.itemID}`, {
+          itemID: c.itemID,
+          keyID: c.keyID,
+          kind: textKind,
+          want: c.value[textKind].content.trim(),
+        });
+      } else if (c.value?.relation && Array.isArray(c.value.relation.blockIDs)) {
+        expected.set(`${c.keyID}|${c.itemID}`, {
+          itemID: c.itemID,
+          keyID: c.keyID,
+          kind: 'relation',
+          want: [...c.value.relation.blockIDs],
+        });
+      } else {
+        // 同一单元格后来写成了不核对的形式，就不再核对它先前的值
+        expected.delete(`${c.keyID}|${c.itemID}`);
+      }
+    }
+    if (!expected.size) return;
+
+    const stored = (av: any) => {
+      const map = new Map<string, any>();
+      for (const kv of av?.keyValues || []) {
+        for (const v of kv?.values || []) {
+          if (kv?.key?.id && v?.blockID) map.set(`${kv.key.id}|${v.blockID}`, v);
+        }
+      }
+      return map;
+    };
+    const mismatches = (av: any) => {
+      const got = stored(av);
+      const bad: string[] = [];
+      for (const [key, e] of expected) {
+        const v = got.get(key);
+        if (e.kind === 'relation') {
+          const ids: any[] = v?.relation?.blockIDs ?? [];
+          if (ids.length !== e.want.length || ids.some((id, i) => id !== e.want[i])) {
+            bad.push(`row "${e.itemID}", field "${e.keyID}" (relation): sent ${JSON.stringify(e.want)}, stored ${JSON.stringify(ids)}`);
+          }
+        } else {
+          const content = v?.[e.kind]?.content;
+          const text = typeof content === 'string' ? content.trim() : content === undefined ? '' : content;
+          if (text !== e.want) {
+            bad.push(
+              `row "${e.itemID}", field "${e.keyID}" (${e.kind}): sent ${JSON.stringify(e.want.slice(0, 60))}, stored ${JSON.stringify(typeof text === 'string' ? text.slice(0, 60) : text)}`
+            );
+          }
+        }
+      }
+      return bad;
+    };
+
+    let bad: string[] | null = null;
+    let readError = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 150 : 300));
+      try {
+        bad = mismatches(await this.getAttributeView(avID));
+      } catch (e: any) {
+        readError = String(e?.message ?? e);
+        continue;
+      }
+      if (!bad.length) return;
+    }
+
+    if (bad === null) {
+      // 读不出结论不等于写失败（见 utils/readback.ts）：说清楚是"没能确认"
+      throw new Error(
+        `SiYuan accepted the cell writes, but the database could not be read back to confirm them (${readError}). ` +
+          `They were most likely stored; check with render_database before re-sending.`
+      );
+    }
+
+    throw new Error(
+      `SiYuan accepted the cell writes, but reading the database back shows ${bad.length} cell(s) holding something other than what was sent: ` +
+        `${bad.slice(0, 5).join('; ')}${bad.length > 5 ? '; …' : ''}. Check those cells with render_database before relying on them.`
+    );
   }
 
   /**
@@ -1815,7 +2029,10 @@ export class SiyuanAvApi {
               }
             }
           }
-          fieldValues[keyID] = { mode: 'static', value: normalizeValue(keyType, fv.value) };
+          fieldValues[keyID] = {
+            mode: 'static',
+            value: normalizeValue(keyType, fv.value, `template "${t.name}", field "${keyID}" (${keyType})`),
+          };
         }
       }
 
@@ -2137,6 +2354,12 @@ export class SiyuanAvApi {
               `the divergence is genuinely wanted.`
           );
         }
+        // 值在建行之前就检查：否则行已经绑上，值却在 batchSetCells 里被拒绝，留下半成品
+        normalizeValue(
+          keyTypes.get(keyID)!,
+          rows[i].values![keyID],
+          `row ${i + 1}, field "${keyID}" (${keyTypes.get(keyID)})`
+        );
       }
     }
 

@@ -35,6 +35,140 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-24 — get_document_content: one section, databases and embeds left out
+
+**Who:** agent session
+**Branch / PR:** `build/job231-read-one-section`
+
+**Changed**
+- New arguments `heading` and `include_embedded` (`src/api/section.ts`). **Default behaviour changed
+  for every note:** the answer is built from the note's own blocks. Databases and embeds are one line
+  each, referenced blocks are not expanded, there is no front matter. `include_embedded: true` is the
+  old answer, byte for byte.
+- `update_document` refuses text holding one of the left-out lines (outside a code block).
+- Test without a SiYuan: `npm run build`, then `node __tests__/read-section.test.mjs`.
+
+**Learned**
+- A large answer has three causes, not two: database rows, embeds, and **the content of every
+  referenced block**, appended as footnotes (the export's reference mode 4). A note with neither a
+  database nor an embed can export at twenty times its own size. The first version of this change
+  missed it.
+- At 3.9.0 `exportMdContent` takes `refMode`, `embedMode`, `yfm`, `addTitle` (among others), but
+  nothing that leaves a database or an embed out (embed mode only picks content or quoted content),
+  and expanded content cannot be told from written content afterwards. So the export is used only
+  for the full answer. `getChildBlocks` returns each block's own markdown unexpanded, with a block
+  type, which also keeps a `#` line inside a code block from counting as a heading.
+- Exporting a heading block returns the whole section, with the document's front matter and a title
+  line; `yfm: false` and `addTitle: false` turn both off.
+
+**Left unfinished**
+- The embed block's markdown (`{{…}}`) and column layouts are taken from the kernel source; neither
+  was seen on a live instance. Database, heading, quote and reference shapes were.
+- A four-space indented code block quoting a left-out line is refused by `update_document`; a fenced
+  one is accepted.
+
+---
+
+## 2026-12-23 — Optional authentication for the HTTP server
+
+**Who:** agent session
+**Branch / PR:** `feat/api-tokens`, no PR yet
+
+**Changed**
+- `mcp-server/web/auth.ts` (new), used by `http.ts` and `tasks.ts`; sign-in block in
+  `tasks-page.ts`; `scripts/make-token.mjs`; `__tests__/auth/` (`npm run test:auth`).
+- Off by default. See the README.
+
+**Learned**
+- The tests start the built server on a free port against a stub, and move its clock with a preload.
+
+**Left unfinished**
+- Review and merge. A merge to `main` publishes a container image.
+
+---
+
+## 2026-12-08 — Cell writes refuse objects; relation cells take row IDs only
+
+**Who:** Eric (agent session)
+**Branch / PR:** fix/set-cells-object-values
+
+**Changed**
+- `normalizeValue` (`src/api/av.ts`), which every cell-writing path goes through: text-like cells
+  (primary key, text, template, url, email, phone) given an object were run through `String()` and
+  stored as `"[object Object]"`, with the call reporting success. Now `{content: "<string>"}` (with or
+  without `type` or other keys) stores the content, and any other object or an array is refused. The
+  verbose escape hatch is checked for the same shape (`{text: {content: <object>}}`).
+- Same function: number refuses objects and non-numeric strings (was `NaN`), select/mSelect refuse
+  objects whose content is not a name (was `"[object Object]"`), checkbox refuses objects (was
+  `true` for `{checked: false}`).
+- Relation cells take only row IDs matching the node-ID pattern, as a string or an array; objects,
+  names and empty strings are refused (they were stored as targets that link to nothing). The
+  verbose `{relation: {blockIDs}}` form is checked too.
+- `normalizeValue` takes an optional third argument naming the cell; every caller passes field, and
+  row/update/template where it has one, so the error says which cell.
+- `batchSetCells` normalises every update before the first chunk is written (a bad value in chunk 3
+  used to leave chunks 1–2 written), then reads text-like and relation cells back once, polling like
+  `confirmApplied`, and throws naming the cells whose stored value differs. A read that never succeeds
+  is reported as "could not confirm", not as a failed write.
+- `addBoundRowsWithValues` checks values before binding any rows.
+- Audit of writers (all via `normalizeValue`): `set_database_cell` (setAttributeViewBlockAttr),
+  `set_database_cells` (batchSetCells), `add_database_rows_with_values` (appendDetachedRowsWithValues),
+  `add_bound_database_rows_with_values` (batchSetCells after binding), template defaults applied after
+  conversion (batchSetCells), `configure_new_item_templates` field values. `create_database_row_from_template`
+  writes no values of its own. The task web API writes through batchSetCells and so gets both the
+  checks and the read-back.
+- Tests: `__tests__/cell-values.test.ts`, unit only, with an in-memory stub client; run
+  `npm run build && npm test -- __tests__/cell-values.test.ts`.
+
+**Learned**
+- Read-back compares trimmed text, and only text-like and relation cells: numbers, dates and options
+  are converted by the kernel, so an exact comparison there would raise false failures.
+
+**Did not work / decided against**
+- `validate_options` still runs before normalisation in `appendDetachedRowsWithValues`, so an object
+  given to a select field with that flag on is reported as an unknown option `"[object Object]"`
+  rather than as a bad shape. Nothing is written either way; left as is.
+
+**Left unfinished**
+- Existing cells already holding `"[object Object]"` or name-valued relations are not found or
+  repaired; only new writes are checked.
+
+---
+
+## 2026-12-08 — Task API refuses identifier-like numbers
+
+**Who:** Eric (agent session)
+**Branch / PR:** feat/tasks-identifier-guard
+
+**Changed**
+- New `mcp-server/web/identifiers.ts`: finds SIN-like (9 digits, Luhn, not starting 0 or 8),
+  card-like (13–19 digits, Luhn, first digit 3–6, bare or grouped like a card) and policy/account-like
+  IDs (first ID within 40 characters after policy, account, acct, a/c, plan, contract, certificate,
+  member, client no, folio: 6+ digits, or a letter+digit token with 5+ digits). Dates, timestamps,
+  block IDs, GUIDs, hex hashes, prefixed ids, versions/IPs, ports and epoch times are blanked first.
+- `tasks.ts`: `add` and `update` call it on `task`/`text`, `nextAction`, `notes` and `waitingOn`
+  after argument checks and before anything is read from or written to SiYuan; a hit is a `400`
+  naming the field and kind with a masked shape, never the value, asking for a record reference.
+- First real unit tests: `__tests__/identifiers.test.ts` (invented values; Luhn-valid ones are built
+  at run time so none sits literally in the source). The service test uses a stub that throws if
+  SiYuan is reached. Run with `npm run build && npm test -- __tests__/identifiers.test.ts`; the full
+  `npm test` still fails on the old integration-suite compile errors.
+- README: the rule, under the task API table.
+
+**Learned**
+- The rules are a port of a commit-time scanner kept elsewhere. Parity was checked by running both on
+  3000 random lines: same kinds on every line. Keep them in step if either changes.
+- `waitingOn` is guarded too although it is usually a name: a number there is no better.
+
+**Did not work / decided against**
+- Emails and household-style name tokens are deliberately not refused here: a task list names people.
+- The page itself does not pre-check; it shows the API's 400 message like any other refusal.
+
+**Left unfinished**
+- Existing rows are not scanned or cleaned; only new writes are checked.
+
+---
+
 ## 2026-11-25 — Task-list web page at /tasks
 
 **Who:** Eric (Claude Code, agent container on the NAS)
@@ -223,7 +357,8 @@ Worth recording, in rough order of value to the next person:
 - **The CRLF failure mode again, and this time it corrupted a file rather than doing nothing.** The insertion script located the entry point with `s.indexOf('
 ---
 ')`. Git had converted this file to CRLF, so the marker never matched, `indexOf` returned `-1`, and `slice(0, -1 + 5)` silently cut the header at character 4 and inserted there. It looked like it had worked: the entry was present and in the right order, so three sessions passed before anyone read line 1.
-- Two lessons, and the second is the one that matters. Match `?
+- Two lessons, and the second is the one that matters. Match `
+?
 `, never a bare `
 `, in any script that edits a file in this repo. And when a script computes an insertion offset, assert the marker was actually found — `indexOf` returning `-1` is a valid number that produces a plausible-looking result.
 - Verified the repair by normalising both versions and comparing content order-insensitively: identical, 311 lines before and after. Worth doing rather than eyeballing a 74-line diff.

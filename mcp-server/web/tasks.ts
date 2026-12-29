@@ -5,7 +5,7 @@
  * 为什么放在这里而不是做成 MCP 工具：这是给人用的网页，不是给模型用的工具。它复用同一个
  * 进程里的 SiYuan 令牌，令牌只在服务端使用，从不发到浏览器。
  *
- * 安全边界（这个服务器本身没有认证）：
+ * 安全边界（认证默认关闭，MCP_AUTH_MODE 开启，见 auth.ts）：
  * - 只有设置了 TASKS_AV_ID 才启用；同一镜像的其它实例不设置就完全没有 /tasks。
  * - 只读写这一个数据库；行 ID 必须属于它；可写字段是白名单。
  * - 写请求必须带自定义头 X-Tasks-Client 且为 application/json，跨站表单/简单请求无法伪造；
@@ -21,7 +21,9 @@ import type { SiyuanTools } from '../../src/index.js';
 import { ITEM_ID_KEY } from '../../src/api/av.js';
 import { randomBytes } from 'node:crypto';
 import { readBackUntil } from '../../src/utils/readback.js';
-import { TASKS_PAGE_HTML } from './tasks-page.js';
+import { identifierRefusal } from './identifiers.js';
+import { TASKS_PAGE_HTML, TASKS_PAGE_SIGNIN_HTML } from './tasks-page.js';
+import { originMatchesHost, type AuthGate } from './auth.js';
 import { APPLE_TOUCH_PNG, FAVICON_ICO, FAVICON_SVG } from './tasks-icons.js';
 
 const ICONS: Record<string, { type: string; body: string | Buffer }> = {
@@ -88,6 +90,21 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ROW_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
 const MAX_BODY = 64 * 1024;
 const MAX_TEXT = 4000;
+/** Free-text API fields checked for identifier-like numbers (see identifiers.ts). */
+const IDENTIFIER_CHECKED = ['text', 'task', 'nextAction', 'notes', 'waitingOn'];
+
+/**
+ * Refuse SIN-, card-, policy- or account-like numbers in free-text fields before anything is
+ * read or written. Emails and names are allowed: tasks legitimately name people.
+ */
+function refuseIdentifiers(fields: Record<string, any>): void {
+  for (const name of IDENTIFIER_CHECKED) {
+    const raw = fields[name];
+    if (raw === undefined || raw === null) continue;
+    const message = identifierRefusal(name, String(raw));
+    if (message) throw new HttpError(400, message);
+  }
+}
 
 interface Column {
   id: string;
@@ -393,6 +410,7 @@ export class TasksService {
     if (!changes || typeof changes !== 'object' || !Object.keys(changes).length) {
       throw new HttpError(400, 'Nothing to change: "changes" is empty.');
     }
+    refuseIdentifiers(changes);
 
     const { columns, rows } = await this.renderAll();
     const fm = this.fieldMap(columns);
@@ -443,6 +461,7 @@ export class TasksService {
     if (unknown.length) {
       throw new HttpError(400, `Unknown field(s) ${unknown.join(', ')}. Allowed: task, id, ${Object.keys(EDITABLE).filter((k) => k !== 'text').join(', ')}, today, new_options.`);
     }
+    refuseIdentifiers(body);
 
     const { columns, rows } = await this.renderAll();
     const fm = this.fieldMap(columns);
@@ -528,15 +547,16 @@ function send(res: ServerResponse, status: number, body: unknown, type = 'applic
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage): Promise<any> {
+function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<any> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => {
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         reject(new HttpError(413, 'Request body too large.'));
-        req.destroy();
+        // 小上限（登录）时不断开连接，让 413 能送到调用方
+        if (limit === MAX_BODY) req.destroy();
         return;
       }
       chunks.push(c);
@@ -552,21 +572,91 @@ function readBody(req: IncomingMessage): Promise<any> {
   });
 }
 
+/** The header, type and origin rules every write must pass. */
+function requireClientWrite(req: IncomingMessage): void {
+  if (req.headers['x-tasks-client'] !== '1') {
+    throw new HttpError(403, 'Missing X-Tasks-Client header.');
+  }
+  if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+    throw new HttpError(415, 'Content-Type must be application/json.');
+  }
+}
+
+const SIGN_IN_ROUTES = ['/tasks/api/session', '/tasks/api/login', '/tasks/api/logout'];
+const DATA_ROUTES = ['/tasks/api/rows', '/tasks/api/add', '/tasks/api/update'];
+
+/** session, login and logout: the only API calls that need no credential. */
+async function handleSignIn(
+  auth: AuthGate,
+  path: string,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (path === '/tasks/api/session' && req.method === 'GET') {
+    send(res, 200, { mode: auth.mode, signedIn: await auth.signedIn(req) });
+    return;
+  }
+  if (path === '/tasks/api/session' || req.method !== 'POST') {
+    send(res, 404, { error: `No ${req.method} ${path}.` });
+    return;
+  }
+  requireClientWrite(req);
+  if (!originMatchesHost(req)) throw new HttpError(403, 'A matching Origin header is required.');
+  if (path === '/tasks/api/logout') {
+    res.setHeader('Set-Cookie', auth.logout(req));
+    send(res, 200, { signedIn: false });
+    return;
+  }
+  const body = await readBody(req, 1024);
+  const result = auth.login(req, body?.key);
+  if (result.status === 200) {
+    res.setHeader('Set-Cookie', result.cookie);
+    send(res, 200, { signedIn: true });
+    return;
+  }
+  if (result.status === 429) res.setHeader('Retry-After', String(result.retryAfter));
+  send(res, result.status, {
+    error: result.status === 429 ? 'Too many failed attempts. Try again shortly.' : 'That key was not accepted.',
+  });
+}
+
 /**
  * Handle a request under /tasks. Returns false if the path is not ours, so the caller can carry
- * on routing.
+ * on routing. auth is undefined when authentication is off.
  */
 export async function handleTasksRequest(
   service: TasksService,
   req: IncomingMessage,
   res: ServerResponse,
-  log: (msg: string) => void
+  log: (msg: string) => void,
+  auth?: AuthGate
 ): Promise<boolean> {
-  const url = new URL(req.url || '/', 'http://localhost');
+  let url: URL;
+  try {
+    url = new URL(req.url || '/', 'http://localhost');
+  } catch {
+    send(res, 400, { error: 'Bad request target.' });
+    return true;
+  }
   const path = url.pathname.replace(/\/+$/, '') || '/';
   if (path !== '/tasks' && !path.startsWith('/tasks/')) return false;
 
   try {
+    // 认证开启时：除登录相关接口外，每个 API 请求都先认证（在读请求体之前）
+    if (auth && req.method !== 'OPTIONS' && path.startsWith('/tasks/api/')) {
+      if (SIGN_IN_ROUTES.includes(path)) {
+        if (!auth.checkQuery(req, res, { name: path, scope: 'tasks' })) return true;
+        await handleSignIn(auth, path, req, res);
+        return true;
+      }
+      const decision = await auth.check(req, res, {
+        name: DATA_ROUTES.includes(path) ? path : '/tasks/api/other',
+        scope: 'tasks',
+        write: req.method !== 'GET' && req.method !== 'HEAD',
+      });
+      if (!decision.allowed) return true;
+    }
+
     const icon = ICONS[path];
     if (icon && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, {
@@ -576,24 +666,26 @@ export async function handleTasksRequest(
       });
       res.end(req.method === 'HEAD' ? undefined : icon.body);
     } else if (path === '/tasks' && req.method === 'GET') {
-      send(res, 200, TASKS_PAGE_HTML, 'text/html');
+      send(res, 200, auth ? TASKS_PAGE_SIGNIN_HTML : TASKS_PAGE_HTML, 'text/html');
     } else if (path === '/tasks/api/rows' && req.method === 'GET') {
       send(res, 200, await service.list({
         scope: url.searchParams.get('scope') || undefined,
         status: url.searchParams.get('status') || undefined,
       }));
     } else if ((path === '/tasks/api/update' || path === '/tasks/api/add') && req.method === 'POST') {
-      if (req.headers['x-tasks-client'] !== '1') {
-        throw new HttpError(403, 'Missing X-Tasks-Client header.');
-      }
-      if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
-        throw new HttpError(415, 'Content-Type must be application/json.');
-      }
+      requireClientWrite(req);
       const origin = req.headers.origin;
       // 反向代理可能改写 Host，所以也接受 X-Forwarded-Host
       const hosts = [req.headers.host, req.headers['x-forwarded-host']].flat().filter(Boolean);
-      if (origin && !hosts.includes(new URL(origin).host)) {
-        throw new HttpError(403, `Cross-origin write from ${origin} refused.`);
+      let originHost: string | undefined;
+      try {
+        originHost = origin ? new URL(origin).host : undefined;
+      } catch {
+        throw new HttpError(400, 'Bad Origin header.');
+      }
+      if (originHost !== undefined && !hosts.includes(originHost)) {
+        // 认证开启时回应不引用请求内容；off 模式保持原样
+        throw new HttpError(403, auth ? 'Cross-origin write refused.' : `Cross-origin write from ${origin} refused.`);
       }
       const body = await readBody(req);
       send(res, 200, path === '/tasks/api/add' ? await service.add(body) : await service.update(body));
