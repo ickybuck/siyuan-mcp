@@ -473,7 +473,7 @@ function addForm() {
     var i = document.createElement('input'); i.type = 'text'; i.name = p[0]; row(p[1], i);
   });
   var id = document.createElement('input'); id.type = 'text'; id.name = 'id'; id.placeholder = 'made from the scope and task';
-  id.pattern = '[a-z0-9][a-z0-9-]{1,79}'; id.title = 'Lowercase letters, digits and hyphens'; row('ID', id);
+  id.pattern = '[a-z0-9][a-z0-9\\-]{1,79}'; id.title = 'Lowercase letters, digits and hyphens'; row('ID', id);
   var idTouched = false;
   id.addEventListener('input', function () { idTouched = !!id.value; });
   function autoId() { if (!idTouched) id.value = t.value.trim() ? slugify(t.value, sc.value) : ''; }
@@ -561,7 +561,7 @@ const SIGNIN_SCRIPT = String.raw`<script>
 (function () {
   var base = location.pathname.replace(/\/+$/, '') + '/api/';
   var el = function (id) { return document.getElementById(id); };
-  var listParts = [document.querySelector('.bar'), el('list'), el('status')];
+  var listParts = [document.querySelector('.bar'), el('addbox'), el('list'), el('status')];
 
   function show(state) {
     var out = !state.signedIn;
