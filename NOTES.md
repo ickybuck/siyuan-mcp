@@ -35,6 +35,22 @@ Worth recording, in rough order of value to the next person:
 
 ---
 
+## 2026-12-29 — Open PRs brought up to date with main
+
+**Who:** agent session
+**Branch / PR:** #34, #35, #36
+
+**Changed**
+- Merged `main` into all three. #34 also silences one lint error in `src/api/section.ts`.
+- #36: changelog for 0.3.0 now covers what `main` gained since (auth, cell and task-text checks,
+  one-section reading) and is dated 2026-12-29.
+
+**Left unfinished**
+- Merge order #34, #35, #36, then publish to npm. The integration suite still has not run against
+  a live SiYuan. PRs get no CI: the only workflow runs on `main`.
+
+---
+
 ## 2026-12-24 — get_document_content: one section, databases and embeds left out
 
 **Who:** agent session

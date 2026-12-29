@@ -5,13 +5,34 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
+- Optional tool-name prefix (`--tool-prefix` / `MCP_TOOL_PREFIX`) and server name
+  (`--name` / `MCP_SERVER_NAME`), so two instances against two workspaces can be connected to one
+  client without identical tool names. Once set, unprefixed calls are rejected, naming the right tool.
+- Optional task-list web page at `/tasks` on the HTTP server, with a JSON API (`rows`, `add`,
+  `update`) and an add-task form. Off unless `TASKS_AV_ID` and `TASKS_VIEW_ID` are set. Every write
+  is read back from SiYuan before it is reported. The page has its own favicon and refreshes every
+  20 seconds.
+- ESLint configuration; `npm run lint` now works.
+- `get_document_content`: `heading` reads one section, `include_embedded` returns the full export.
 - Optional authentication for the HTTP server (`/mcp` and the task API), off by default:
   `MCP_AUTH_MODE` = `off` | `log` | `enforce`, per-client bearer tokens stored as hashes, sign-in for
   the task page, and an optional identity-proxy assertion. `scripts/make-token.mjs` makes a token.
   `npm run test:auth` tests it against a stub, with no SiYuan instance.
 
+### Changed
+- **`get_document_content` answers differently by default:** it is built from the note's own blocks.
+  A database or embed block is one line naming it, referenced blocks are not appended, and there is
+  no front matter. `include_embedded: true` gives the earlier answer. `update_document` refuses text
+  that still holds one of the left-out lines.
+- The task API refuses text that looks like an identity, card, policy or account number.
+- Usage guide: when and how to link notes with block references.
+- Container image: Node 26, base pinned by digest.
+
 ### Fixed
+- Input handling in the HTTP server and task API.
 - Cell writes (`set_database_cell`, `set_database_cells`, `add_database_rows_with_values`,
   `add_bound_database_rows_with_values`, row-creation template defaults) stored the literal text
   `"[object Object]"` when a text-like cell was given an object, and reported success. They now take
