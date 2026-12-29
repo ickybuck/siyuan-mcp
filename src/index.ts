@@ -15,6 +15,7 @@ import { SiyuanTagApi } from './api/tag.js';
 import { SiyuanAvApi } from './api/av.js';
 import { SiyuanIconApi } from './api/icon.js';
 import { SiyuanHistoryApi } from './api/history.js';
+import { SiyuanSectionApi, findPlaceholderLine } from './api/section.js';
 import { DailyNoteUtils } from './utils/daily-note.js';
 import { SiyuanHelpers } from './utils/helpers.js';
 
@@ -54,6 +55,9 @@ export class SiyuanTools {
   /** 文档历史（按文档回滚，区别于整个工作区的快照） */
   public readonly history: SiyuanHistoryApi;
 
+  /** 只读一个章节 / 省略数据库与嵌入内容 */
+  public readonly section: SiyuanSectionApi;
+
   /** 今日笔记工具 */
   public readonly dailyNote: DailyNoteUtils;
 
@@ -73,6 +77,7 @@ export class SiyuanTools {
     this.av = new SiyuanAvApi(this.client);
     this.icon = new SiyuanIconApi(this.client);
     this.history = new SiyuanHistoryApi(this.client);
+    this.section = new SiyuanSectionApi(this.client);
     this.dailyNote = new DailyNoteUtils(
       this.client,
       this.document,
@@ -153,6 +158,16 @@ export class SiyuanTools {
     if (!content.trim()) {
       throw new Error(
         'Refusing to replace a document with empty content — that is a deletion, not an update. Use remove_document if that is what you mean.'
+      );
+    }
+
+    // get_document_content 的缩减版写回来，数据库和嵌入块就没了，所以在动笔前拒绝
+    const placeholder = findPlaceholderLine(content);
+    if (placeholder) {
+      throw new Error(
+        `The new content holds a left-out line ("${placeholder.trim().slice(0, 80)}…") that get_document_content puts where a database or embed is, ` +
+          `so writing it would delete them. Nothing was written. Edit block by block: get_child_blocks, then update_block, ` +
+          `insert_block_after or delete_block. To quote such a line, put it in a code block.`
       );
     }
 

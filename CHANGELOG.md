@@ -5,7 +5,7 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-11-25
+## [0.3.0] - 2026-12-29
 
 ### Added
 - Optional tool-name prefix (`--tool-prefix` / `MCP_TOOL_PREFIX`) and server name
@@ -15,9 +15,34 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
   `update`) and an add-task form. Off unless `TASKS_AV_ID` and `TASKS_VIEW_ID` are set. Every write
   is read back from SiYuan before it is reported.
 - ESLint configuration; `npm run lint` now works.
+- `get_document_content`: `heading` reads one section, `include_embedded` returns the full export.
+- Optional authentication for the HTTP server (`/mcp` and the task API), off by default:
+  `MCP_AUTH_MODE` = `off` | `log` | `enforce`, per-client bearer tokens stored as hashes, sign-in for
+  the task page, and an optional identity-proxy assertion. `scripts/make-token.mjs` makes a token.
+  `npm run test:auth` tests it against a stub, with no SiYuan instance.
 
 ### Changed
+- **`get_document_content` answers differently by default:** it is built from the note's own blocks.
+  A database or embed block is one line naming it, referenced blocks are not appended, and there is
+  no front matter. `include_embedded: true` gives the earlier answer. `update_document` refuses text
+  that still holds one of the left-out lines.
+- The task API refuses text that looks like an identity, card, policy or account number.
 - Usage guide: when and how to link notes with block references.
+- Container image: Node 26, base pinned by digest.
+
+### Fixed
+- Input handling in the HTTP server and task API.
+- Cell writes (`set_database_cell`, `set_database_cells`, `add_database_rows_with_values`,
+  `add_bound_database_rows_with_values`, row-creation template defaults) stored the literal text
+  `"[object Object]"` when a text-like cell was given an object, and reported success. They now take
+  `content` from `{content}` / `{type, content}` and refuse any other object or array, naming the
+  field. Numbers, select options and checkboxes refuse objects too instead of storing `NaN`,
+  `"[object Object]"` or `true`.
+- Relation cells stored whatever they were given as target IDs, so an object became
+  `"[object Object]"` and a name became a link to nothing. They now accept only row IDs.
+- `set_database_cells` (and everything built on it) reads text-like and relation cells back after
+  writing and fails loudly, naming the cells, when the stored value differs. Values are now all
+  checked before the first chunk is written, so a bad value no longer leaves a half-applied batch.
 
 ## [0.2.1] - 2026-09-03
 
