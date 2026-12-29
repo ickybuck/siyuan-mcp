@@ -118,7 +118,8 @@ see the other's session history, so the repo has to carry the context.
 
 1. **Pull before starting.** `git pull --rebase` on `main`, every session, before anything else.
 2. **Work on a branch.** Never commit directly to `main`; CI builds and publishes a container
-   image from `main`, so a push there is a deployment.
+   image from `main`. That is not a deployment by itself: both deployed containers are pinned by
+   digest, so a new image runs only when someone moves the pin.
 3. **Open a PR** rather than merging locally, so the other person can read what changed.
 4. **Update `NOTES.md` at the end of every session** — newest entry at the top. What you changed,
    what you learned, what you left unfinished, and anything you tried that did not work. The last
