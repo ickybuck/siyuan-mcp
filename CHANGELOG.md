@@ -13,7 +13,8 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
   client without identical tool names. Once set, unprefixed calls are rejected, naming the right tool.
 - Optional task-list web page at `/tasks` on the HTTP server, with a JSON API (`rows`, `add`,
   `update`) and an add-task form. Off unless `TASKS_AV_ID` and `TASKS_VIEW_ID` are set. Every write
-  is read back from SiYuan before it is reported.
+  is read back from SiYuan before it is reported. The page has its own favicon and refreshes every
+  20 seconds.
 - ESLint configuration; `npm run lint` now works.
 - `get_document_content`: `heading` reads one section, `include_embedded` returns the full export.
 - Optional authentication for the HTTP server (`/mcp` and the task API), off by default:
