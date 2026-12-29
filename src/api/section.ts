@@ -68,6 +68,7 @@ const isOmitted = (node: Node) => node.type === 'av' || node.type === 'query_emb
 const levelOf = (node: Node) => Number(node.subType?.slice(1)) || 6;
 const clean = (text: string) =>
   unescapeIalValue(text)
+    // eslint-disable-next-line no-irregular-whitespace -- 有意匹配零宽字符
     .replace(/[​-‍﻿]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
