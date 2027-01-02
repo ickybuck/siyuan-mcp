@@ -12,6 +12,26 @@ Worth recording, in rough order of value to the next person:
 - What is unfinished, and where you stopped.
 - Anything about the live SiYuan instance or its kernel that surprised you.
 
+## 2027-01-02 — packages with known faults; integration tests by hand
+
+**Who:** OpenCode (Build Job 306)
+**Branch / PR:** `build/job306`
+
+**Changed**
+- SDK 1.20.0 → 1.32.0, lockfile moved to the first fixed version of each reported package.
+  `npm audit --omit=dev`: 9 → 0.
+- `.github/workflows/integration-test.yml`: `workflow_dispatch` only.
+- Move test takes `document_id` from `create_document`.
+
+**Learned**
+- `npm test -- __tests__/integration.test.ts` with a made-up token and a closed port is a cheap
+  check that the file still compiles.
+- Development packages still show findings in a plain `npm audit`; none of them ship in the image.
+
+**Unfinished**
+- The integration workflow has not run yet: GitHub offers a by-hand workflow only once the file is
+  on `main`.
+
 ## Entry template
 
 ```markdown

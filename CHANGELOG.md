@@ -5,6 +5,14 @@ kept as they were written. Entries from 0.2.0 up are this fork's.
 
 ## [Unreleased]
 
+### Changed
+- `@modelcontextprotocol/sdk` 1.20.0 → 1.32.0, and with it the running packages that `npm audit`
+  reported. `zod`, used only inside the SDK, moves from 3 to 4.
+- A workflow started by hand runs the integration tests against a throwaway SiYuan 3.9.1.
+
+### Fixed
+- The move-documents integration test passes document IDs, as `create_document` returns an object.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

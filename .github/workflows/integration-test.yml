@@ -1,0 +1,85 @@
+name: Integration tests (by hand)
+
+# Started by hand only. Everything here is throwaway: a fresh SiYuan with an empty workspace,
+# made on the runner and gone with it. No repository secret is read and no real notes are touched.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      siyuan:
+        # SiYuan v3.9.1, pinned by the multi-arch index digest.
+        image: b3log/siyuan:v3.9.1@sha256:c72ce56d873b854ccc7af6c5ada08796c8a926a830b0a6dae35a5c4f8bb28f9f
+        env:
+          # Made up: the kernel will not start in a container without one.
+          SIYUAN_ACCESS_AUTH_CODE: throwaway-ci-code
+        ports:
+          - 127.0.0.1:6806:6806
+        # The image has no workspace folder of its own and its entrypoint needs one.
+        volumes:
+          - /siyuan/workspace
+
+    env:
+      SIYUAN_BASE_URL: http://127.0.0.1:6806
+      SIYUAN_TEST_NOTEBOOK: ci-test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.15.0'
+
+      - name: Install and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Audit the running code
+        run: npm audit --omit=dev
+
+      - name: Unit and auth tests
+        run: |
+          npm test -- __tests__/cell-values.test.ts __tests__/identifiers.test.ts
+          node --test __tests__/read-section.test.mjs
+          npm run test:auth
+
+      - name: Prepare the empty SiYuan
+        env:
+          CONTAINER: ${{ job.services.siyuan.id }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            progress=$(curl -s "$SIYUAN_BASE_URL/api/system/bootProgress" | jq -r '.data.progress' || true)
+            [ "$progress" = "100" ] && break
+            sleep 2
+          done
+          [ "$progress" = "100" ] || { echo "SiYuan did not finish starting"; exit 1; }
+
+          # The token the kernel made up for this empty workspace.
+          token=$(docker exec "$CONTAINER" cat /siyuan/workspace/conf/conf.json | jq -er '.api.token')
+          echo "::add-mask::$token"
+          echo "SIYUAN_TOKEN=$token" >> "$GITHUB_ENV"
+
+          api() {
+            curl -sf -H "Authorization: Token $token" -H 'Content-Type: application/json' \
+              -d "$2" "$SIYUAN_BASE_URL$1" | jq -e '.code == 0' > /dev/null \
+              || { echo "$1 failed"; exit 1; }
+          }
+          api /api/notebook/createNotebook "{\"name\":\"$SIYUAN_TEST_NOTEBOOK\"}"
+          # Snapshots need a data repository key.
+          api /api/repo/initRepoKey '{}'
+
+      - name: Integration tests
+        run: npm test -- __tests__/integration.test.ts

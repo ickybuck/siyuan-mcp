@@ -244,7 +244,7 @@ describe('SiYuan MCP Server Integration Tests', () => {
       const timestamp = Date.now();
 
       // Create two parent documents
-      const parent1Id = await createHandler.execute(
+      const { document_id: parent1Id } = await createHandler.execute(
         {
           notebook_id: testNotebookId,
           path: `/test-move-parent1-${timestamp}`,
@@ -253,7 +253,7 @@ describe('SiYuan MCP Server Integration Tests', () => {
         context
       );
 
-      const parent2Id = await createHandler.execute(
+      const { document_id: parent2Id } = await createHandler.execute(
         {
           notebook_id: testNotebookId,
           path: `/test-move-parent2-${timestamp}`,
@@ -263,7 +263,7 @@ describe('SiYuan MCP Server Integration Tests', () => {
       );
 
       // Create two child documents under parent1
-      const doc1Id = await createHandler.execute(
+      const { document_id: doc1Id } = await createHandler.execute(
         {
           notebook_id: testNotebookId,
           path: `/test-move-parent1-${timestamp}/doc1`,
@@ -272,7 +272,7 @@ describe('SiYuan MCP Server Integration Tests', () => {
         context
       );
 
-      const doc2Id = await createHandler.execute(
+      const { document_id: doc2Id } = await createHandler.execute(
         {
           notebook_id: testNotebookId,
           path: `/test-move-parent1-${timestamp}/doc2`,
